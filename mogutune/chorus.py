@@ -33,3 +33,23 @@ class YTMostReplayedAPI:
 			logger.error("YTMostReplayedAPI 情報取得失敗")
 			logger.error(traceback.format_exc())
 		return None
+
+	@classmethod
+	async def get_analysis_status(cls, urls: list[str]) -> dict | None:
+		"""サビ解析の完了状況を取得する (失敗時は None)"""
+		logger.debug("サビ解析ステータス取得")
+		try:
+			res = await cls.cl.post(
+				cls._API_URL + "analysis/status",
+				json={"urls": urls},
+				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
+				timeout=5,
+			)
+			if res.status_code == 200:
+				d = res.json()
+				data = d.get("data")
+				if isinstance(data, dict):
+					return data
+		except Exception:
+			logger.exception("サビ解析ステータス取得失敗")
+		return None
