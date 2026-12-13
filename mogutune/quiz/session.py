@@ -790,8 +790,10 @@ class QuizSession:
 		return await resolve_youtube_url(track)
 
 	async def analysis_flag(self, track: SonoPlayable | None) -> bool | None:
-		"""トラックのサビ解析が完了しているかを返す (YouTube 直リンク以外・取得失敗時は None)"""
-		uri = track.uri if track is not None else None
+		"""トラックのサビ解析が完了しているかを返す (YouTube に解決できない・取得失敗時は None)"""
+		if track is None:
+			return None
+		uri = await resolve_youtube_url(track)
 		if not isinstance(uri, str) or not ("youtube.com/watch" in uri or "youtu.be/" in uri):
 			return None
 		status = await YTMostReplayedAPI.get_analysis_status([uri])
@@ -805,11 +807,13 @@ class QuizSession:
 		return None
 
 	async def _analysis_count_line(self) -> str:
-		"""出題対象のうち YouTube 直リンクのサビ解析済み件数を表示する行を返す"""
+		"""出題対象のサビ解析済み件数を表示する行を返す (YouTube URL は並列解決する)"""
+		tracks = [track for track in self.q_tracks or [] if track.uri is not None]
+		if not tracks:
+			return ""
+		resolved = await asyncio.gather(*(resolve_youtube_url(track) for track in tracks), return_exceptions=True)
 		urls = [
-			uri
-			for uri in (track.uri for track in self.q_tracks or [])
-			if isinstance(uri, str) and ("youtube.com/watch" in uri or "youtu.be/" in uri)
+			url for url in resolved if isinstance(url, str) and ("youtube.com/watch" in url or "youtu.be/" in url)
 		]
 		if not urls:
 			return ""

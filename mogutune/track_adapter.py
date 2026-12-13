@@ -1,5 +1,6 @@
 # Copyright (c) 2026 Milkeyyy
 
+import asyncio
 import logging
 import traceback
 from dataclasses import dataclass
@@ -69,14 +70,57 @@ def unpack_search(result: SearchResult) -> SonoPlayable | list[SonoPlayable] | S
 	return result.result
 
 
-async def resolve_youtube_url(track: SonoPlayable) -> str | None:
-	"""トラックを YouTube URL に解決する (youtube ソースは uri をそのまま返す。ISRC → ytmsearch → タイトル検索の順)
+_RESOLVE_CACHE_MAX = 1024
+_resolve_cache: dict[str, str] = {}
+_resolve_inflight: dict[str, asyncio.Future[str | None]] = {}
 
-	サビ検出 (QuizSession.resolve_youtube_track_uri) と LUFS 解析の対象 URL 解決で共用する。
+
+async def resolve_youtube_url(track: SonoPlayable) -> str | None:
+	"""トラックを YouTube URL に解決する (youtube ソースは uri をそのまま返す。成功結果はキャッシュし、同時解決を共有する)
+
+	サビ検出・サビ解析状況・LUFS 解析の対象 URL 解決で共用する。
 	"""
 	if track.source_name == "youtube":
 		return track.uri
 
+	key = track.uri or track.isrc
+	if not isinstance(key, str) or not key:
+		return await _resolve_youtube_url_uncached(track)
+
+	cached = _resolve_cache.get(key)
+	if cached is not None:
+		return cached
+
+	inflight = _resolve_inflight.get(key)
+	if inflight is not None:
+		return await asyncio.shield(inflight)
+
+	future: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+	_resolve_inflight[key] = future
+	try:
+		resolved = await _resolve_youtube_url_uncached(track)
+	except asyncio.CancelledError:
+		if not future.done():
+			future.cancel()
+		raise
+	except Exception as e:
+		if not future.done():
+			future.set_exception(e)
+		raise
+	else:
+		if resolved is not None:
+			_resolve_cache[key] = resolved
+			while len(_resolve_cache) > _RESOLVE_CACHE_MAX:
+				_resolve_cache.pop(next(iter(_resolve_cache)))
+		if not future.done():
+			future.set_result(resolved)
+		return resolved
+	finally:
+		_resolve_inflight.pop(key, None)
+
+
+async def _resolve_youtube_url_uncached(track: SonoPlayable) -> str | None:
+	"""実際の YouTube 検索 (ISRC → ytmsearch → タイトル検索の順)"""
 	# ISRC を取得してみる (ない場合は plugin_info から探す)
 	_isrc = track.isrc
 	if _isrc is None:
