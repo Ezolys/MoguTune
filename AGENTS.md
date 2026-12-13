@@ -18,6 +18,15 @@ ruff format mogutune/ main.py
 # ローカル実行
 python main.py
 
+# ストレージ自己チェック (JSON)
+python -m mogutune.storage.json_store
+
+# ランチャー自己チェック
+python tools/launch.py --self-check
+
+# Windows ワンクリック起動
+start.bat
+
 # ロケール差分チェック (core サブモジュールのテストで実施)
 # core ディレクトリで: uv run pytest tests/test_locales.py
 ```
@@ -32,22 +41,22 @@ python main.py
 - **モジュール import 時の副作用**:
   - `mogutune/app.py` はモジュール読み込み時に `App.load_pyproject()` を実行する。**`pyproject.toml` が存在しないと失敗する**
   - `mogutune/client.py` の import で `setup_logging()` (`mogutune/logger.py`) が実行され、`./logs/` ディレクトリが作成される
-- ローカル実行には Lavalink サーバーと MongoDB が別途必要（`.env.example` / `compose.yml` 参照）
+- ローカル実行には Lavalink サーバーが必要。MongoDB は `STORAGE_BACKEND=mongo` の場合のみ必要（`.env.example` / `compose.yml` 参照）。Windows では `start.bat` で JSON モードのまま起動できる
 
 ## アーキテクチャ要点
 
 - **リポジトリ構成**: `core/` は [MoguTune-Core](https://github.com/Ezolys/MoguTune-Core) の git submodule（クイズの純粋ロジック `mogutune_core` とロケールの単一ソース）。clone 時は `--recurse-submodules` が必要で、Core 更新は `cd core && git pull` → 親リポジトリで `git add core` してコミットする
 - **エントリポイント**: `main.py` → `mogutune/client.py:run()` で locale 読込 → Cog 読込 → コマンドのローカライズ → Bot 起動
 - **Cog のロード**: `client.load_extensions("mogutune.cogs.commands")` — Cog モジュールは `mogutune/cogs/commands/` 直下に `.py` ファイルとして置く（`dev.py` / `general.py` / `quiz.py`。`cogs/commands/` には `__init__.py` 不要）
-- **DB**: `mogutune_core.db.DBManager` (`mogutune-core` パッケージ) を `on_ready` で `connect()`（`DB_URI` / `DB_NAME` 環境変数必須、失敗時は `ConnectionError` 送出 → bot 側で `sys.exit(1)`）。全操作は `pymongo.AsyncMongoClient` 経由。コレクションは `presets` / `guild_settings` / `playlists` / `leaderboard` (`playlists` は `/preset` コマンドで登録するお気に入りプレイリスト (URL・曲数のみ保持)、`leaderboard` は `/leaderboard` コマンドで扱う) に加え、ダッシュボード向けの `command_logs` / `internal_errors` / `bot_status` / `guilds` / `quiz_history` / `bot_state`
+- **ストレージ**: `mogutune/storage/` の `Storage` 抽象を `on_ready` で `connect()`（失敗時は `os._exit(1)`）。`STORAGE_BACKEND=mongo` (既定) は `mogutune_core.db.DBManager` (`DB_URI` / `DB_NAME` 必須、`pymongo.AsyncMongoClient`) を使う `MongoStorage`、`json` は `data/mogutune.json` (`JSON_STORAGE_PATH` で変更可) を使う `JsonStorage`。JSONは単一プロセス前提で、書き込みはコピー→原子的replace→メモリ反映、起動時に `.bak` を作成。JSON時はダッシュボード向けテレメトリを無効化し、ダッシュボードは Mongo 専用。保存項目は `presets` / `guild_settings` / `playlists` / `leaderboard` (`playlists` は `/preset` コマンドで登録するお気に入りプレイリスト (URL・曲数のみ保持)、`leaderboard` は `/leaderboard` コマンドで扱う) に加え、ダッシュボード向けの `command_logs` / `internal_errors` / `bot_status` / `guilds` / `quiz_history` / `bot_state`
 - **Lavalink**: sonolink を使用。ノード情報は環境変数 `LAVALINK_HOST` / `LAVALINK_PORT` / `LAVALINK_PASSWORD` / `LAVALINK_SECURE` / `LAVALINK_LABEL`（ノード ID として使用）から読み込み。`LAVALINK_SECURE=true` の場合は `https://` URI 形式で登録する（sonolink 1.3.0 の `create_node` に secure 引数がないため）。ノード登録は Bot の `__init__` で同期的に行い、接続（`sl_client.start()`）は py-cord の `on_connect` で最大5回・5秒間隔でリトライし、全失敗時は `sys.exit(1)` と KumaSan error ping。接続後は `on_ready` から5分間隔の監視タスク (`check_lavalink_nodes`) が動き、未接続ノードは `node.reconnect()` で再接続する（sonolink の自動再接続が retries を使い切った後は `connect()` が無視されるため）。接続済みでも REST (`/v4/info`) が10秒応答しなければゾンビ接続とみなして `node.reconnect()` する。自動切断 (Inactivity) は無効化し、切断管理はクイズセッション側に一任する
 - **ボイス接続**: `voice_channel.connect(cls=sonolink.Player)` (`quiz/prepare.py`) — sonolink の Player クラスを使う。検索は `sl_client.search_track()` で行い、`SearchResult` を `track_adapter.unpack_search()` で正規化する（エラー・空結果は None）
 - **クイズ**: `mogutune/quiz/` サブパッケージ（manager / session / views / prepare / events / results / message_writer に分割、`__init__.py` で全公開。`player.py` は core の再エクスポート）。`quiz_session_manager` シングルトンが guild_id をキーに管理し、1ギルドにつき1セッションまで。**ゲームロジック (Roster / trackpool / answers / ranking) は `mogutune-core` パッケージの純粋ロジックを使用**。`session.py` はオーケストレーション (Discord UI / sonolink 再生 / SFX / ロケール写像) のみを担い、`mogutune/track_adapter.py` (quiz パッケージ外) が sonolink.Playable ↔ core.Track の変換を集約する (変換はこの1箇所のみ)。`resolve_youtube_url()` も同ファイルにあり、サビ検出 (`QuizSession.resolve_youtube_track_uri` はデリゲート) と normalizer の LUFS 解析 URL 解決で共用する。q_msg の表示更新は `message_writer.py` の `QuizMessageWriter` が単一ワーカーで直列化・合流し、編集後に fetch で反映を確認して未反映なら再適用する（Discord 側の編集巻き戻り対策。discord-api-docs #7980 / #8631）。出題中のメッセージにはアートワーク画像を付けない（正解・スキップ・タイムアップの結果表示には付ける）。スタートメッセージのプレイリストサムネイルは毎問編集されるため表示しない。解答確定時の進行ボタン（次の問題へ）は q_msg ではなく別メッセージで送信し、送信に失敗した場合は `NEXT_FALLBACK_SECONDS` の自動進行で復帰する。`on_sonolink_track_end` の FINISHED は現在の問題のトラック以外（前の問題のリプレイ等の遅延イベント）を無視する。終了画面はトップ3ランキング + 問題ごとの正解者を表示し、文字数上限を超える場合は `results.py` の `truncate_lines` / `paginate_lines` で省略・ページ分割する (`QuizEndView` のページ送りボタン)。問題ごとの正解者 ID は `QuizSession.q_results`、プレイヤーごとの参加問題数は `QuizSession.participant_questions` に記録する
-- **リーダーボード**: `mogutune/leaderboard.py` が `leaderboard` コレクション (`_id = "{guild_id}:{user_id}"`) へクイズ終了時に正解数・参加問題数 (プレイヤーごとの在籍問題数)・参加クイズ数を加算し、`/leaderboard` コマンド (`general.py`) がギルド単位の上位 N 件を、`/stats` コマンドが実行者自身の順位・統計 (ephemeral) を表示する
-- **プリセット更新**: `on_ready` で1時間おきに `update_presets` タスクが起動し、Cog `QuizCommands.load_presets()` が DB からプリセットを再読込する
+- **リーダーボード**: `mogutune/leaderboard.py` がストレージのリーダーボード (`_id = "{guild_id}:{user_id}"`) へクイズ終了時に正解数・参加問題数 (プレイヤーごとの在籍問題数)・参加クイズ数を加算し、`/leaderboard` コマンド (`general.py`) がギルド単位の上位 N 件を、`/stats` コマンドが実行者自身の順位・統計 (ephemeral) を表示する
+- **プリセット更新**: `on_ready` で1時間おきに `update_presets` タスクが起動し、Cog `QuizCommands.load_presets()` がストレージからプリセットを再読込する
 - **効果音 (SFX)**: `mogutune/sfx.py` の `SFX` Enum が `SFX_QUIZ_{CORRECT,INCORRECT,Q,A,ERROR}` 環境変数からパスを読み込み。URL または Lavalink内の絶対パス（`/opt/Lavalink/sfx/` 配下のみ許可、`session.py::resolve_sfx_track` で検査。Lavalink v4 の local ソースは生の絶対パスを identifier に要求するため、`source=None` を明示して `search_track` に素通しする）を指定し、未設定・解決不可の SFX はスキップされる
 - **サビ検出**: `mogutune/chorus.py` の `YTMostReplayedAPI` が `BACKEND_API_URL` / `BACKEND_API_SECRET` の外部 API からサビ再生位置 (ミリ秒) を取得
-- **ラウドネス**: `mogutune/normalizer.py` が `BACKEND_API_URL` (YTMRAPI の `/lufs`) から LUFS を取得し再生音量を補正。LavaDSPX ピークリミッターも同モジュールで適用。クイズ開始時は準備完了後に全曲の解析完了を待つ (`NORMALIZE_PREFETCH_TIMEOUT_S`、進捗表示は同モジュールの `PROGRESS` 定数で無効化)。解析タスクは in-flight 共有され、2 秒タイムアウト後もバックグラウンドで継続し完了時に LRU → Mongo `loudness_cache` に保存。Spotify 起源曲は `track_adapter.resolve_youtube_url()` で解決した YouTube URL を解析に使用
+- **ラウドネス**: `mogutune/normalizer.py` が `BACKEND_API_URL` (YTMRAPI の `/lufs`) から LUFS を取得し再生音量を補正。LavaDSPX ピークリミッターも同モジュールで適用。クイズ開始時は準備完了後に全曲の解析完了を待つ (`NORMALIZE_PREFETCH_TIMEOUT_S`、進捗表示は同モジュールの `PROGRESS` 定数で無効化)。解析タスクは in-flight 共有され、2 秒タイムアウト後もバックグラウンドで継続し完了時に LRU → ストレージの `loudness_cache` に保存。Spotify 起源曲は `track_adapter.resolve_youtube_url()` で解決した YouTube URL を解析に使用
 - **死活監視**: `mogutune/kumasan.py` の `KumaSan` が Uptime Kuma へ heartbeat を送信。`UPTIME_KUMA_PUSH_URL` 未設定ならスキップ。`on_ready` 時と1分ごとの `send_heartbeat` ループ、Lavalink 接続失敗時にも ping 送信
 - **共通モジュール**:
   - `app.py`: `App` クラス — pyproject.toml から名前・バージョンを読み込み、開発者情報を保持（`/about` で使用）
@@ -78,6 +87,8 @@ python main.py
 ## デプロイ
 
 `compose.yml` で `bot` + `lavalink` の2サービス（Bot 側は `./` を `/code/logs` にマウント、Lavalink 側は `./sfx` を `/opt/Lavalink/sfx` に `:ro` でマウント）。Bot イメージは `Dockerfile` で COPY 命令は指定ファイルのみ（全ファイルをコピーしない）。`core/` サブモジュールは editable インストールのため `/code/core` へコピーするので、**ビルド前に `git submodule update --init` が必須**。ビルドコンテキストは `.dockerignore` で `.venv` / `__pycache__` / `.git` などを除外する。Lavalink は `Dockerfile.lavalink` + `application.yml` の設定を使い、`lavasrc-plugin` と `youtube-plugin` が必須。環境変数はすべて `.env.example` に定義。Bot と Lavalink を別サーバーで動かす場合は `compose.bot.yml`（Bot のみ。`LAVALINK_HOST` は `${LAVALINK_HOST:?error}` で必須）と `compose.lavalink.yml`（Lavalink のみ。`./sfx` マウントはこちら側）を使い、それぞれ `docker compose -f compose.bot.yml up -d --build` / `docker compose -f compose.lavalink.yml up -d --build` で起動する。`lavalink-plugins` ボリュームは各 compose ファイルで top-level `volumes` に宣言する（未宣言だと Compose v5 以降で `invalid compose project` になる）。ダッシュボードは [MoguTune-Dashboard](https://github.com/Ezolys/MoguTune-Dashboard) の `compose.yml` で起動する。cloudflared は同じホストで `http://localhost:8787` へルーティングし、Cloudflare Access の JWT をオリジン側でも検証する。
+
+Windows デスクトップ向けには `start.bat` + `tools/launch.py` のポータブルランチャーがある。uv / Python 3.13 / Lavalink / 必要なら Temurin JRE 17 を `runtime/` に取得し、既定で JSON モード (MongoDB不要) で起動する。既存の `.env` に `DB_URI` があり `STORAGE_BACKEND` が未設定なら mongo モード。`runtime/` は再取得可能、`data/mogutune.json` はバックアップ対象。
 
 ## コードスタイル
 

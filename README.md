@@ -215,9 +215,37 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 **前提条件**
 
-- [Docker](https://docs.docker.com/get-docker/) / Docker Compose
+- [Docker](https://docs.docker.com/get-docker/) / Docker Compose (常時稼働のサーバー向け)
 - Discord ボットのトークン ([Discord Developer Portal](https://discord.com/developers/applications))
 - MongoDB ([MongoDB Atlas](https://www.mongodb.com/atlas) などのホスティングサービス、または自前のサーバー)
+
+> Windows のデスクトップPCで試すだけなら、Docker と MongoDB は不要です。下記の「Windows でワンクリック起動する」を参照してください。
+
+
+### Windows でワンクリック起動する (Docker / MongoDB 不要)
+
+Windows 10/11 (x64) 向けです。初回だけ必要なものを `runtime/` に自動取得し、以降は `start.bat` をダブルクリックするだけで起動できます。
+
+1. リポジトリをサブモジュール込みで取得します。
+
+   ```bash
+   git clone --recurse-submodules https://github.com/Ezolys/MoguTune.git
+   cd MoguTune
+   ```
+
+2. `start.bat` をダブルクリックします。
+
+3. 初回は Discord Bot Token の入力を求められます。入力した値は `.env` に保存されます。
+
+4. Lavalink の起動を待つと Bot が起動します。終了するには `Ctrl+C` を押すか、ウィンドウを閉じてください。
+
+- 初回のダウンロードは約250MBです (uv / Python 3.13 / 依存関係 / Lavalink / 必要なら Temurin JRE 17)。MongoDB は取得しません。
+- データは `data/mogutune.json` (JSONモード) に保存されます。バックアップはこのファイルをコピーしてください。
+- `runtime/` は再取得できるファイルの置き場です。削除しても `data/` と `.env` は残ります。
+- 既存の `.env` に `DB_URI` (Atlasなど) が設定されている場合は MongoDB モードで起動します。JSONに切り替えるには `STORAGE_BACKEND=json` を設定してください。
+- ダッシュボードは MongoDB 専用です。JSONモードではテレメトリが無効になり、ダッシュボードは使用できません。
+- ローカル効果音ファイルは未対応です (URL 指定は可能)。
+- 取得する Lavalink / Temurin / uv は公式配布元のライセンスに従います。
 
 
 ### Docker Compose で起動する
@@ -282,15 +310,15 @@ Docker を使わずに直接実行することもできます。
    uv sync
    ```
 
-3. Lavalink と MongoDB を用意します。Lavalink は `compose.lavalink.yml` を使って Lavalink のみを起動できます。
+3. Lavalink を用意します。`compose.lavalink.yml` を使って Lavalink のみを起動できます。
 
    ```bash
    docker compose -f compose.lavalink.yml up -d
    ```
 
-   > MongoDB は別途用意し、`.env` の `DB_URI` に接続文字列を設定してください。
+   > MongoDB を使う場合は別途用意し、`.env` の `DB_URI` に接続文字列を設定してください。JSONモードなら MongoDB は不要です。
 
-4. `.env` を設定して実行します。
+4. `.env` を設定して実行します。JSONモードで動かす場合は `STORAGE_BACKEND=json` を設定します (MongoDB不要・ダッシュボードは使用不可)。
 
    ```bash
    cp .env.example .env
@@ -305,8 +333,10 @@ Docker を使わずに直接実行することもできます。
 | 変数名 | 必須 | 説明 |
 | --- | --- | --- |
 | `TOKEN` | 必須 | Discord Bot Token |
-| `DB_URI` | 必須 | MongoDB の接続文字列 |
+| `STORAGE_BACKEND` | 任意 | `mongo` (既定) または `json`。`json` は MongoDB 不要・テレメトリ無効 |
+| `DB_URI` | mongo時必須 | MongoDB の接続文字列 |
 | `DB_NAME` | 任意 | データベース名 (デフォルト: `mogutune`) |
+| `JSON_STORAGE_PATH` | 任意 | JSONモードの保存先 (デフォルト: `data/mogutune.json`) |
 | `LAVALINK_HOST` | 任意 | Lavalink のホスト名 (同一の compose で起動する場合は `lavalink`。別サーバー構成では必須) |
 | `LAVALINK_PORT` | 任意 | Lavalink のポート (デフォルト: `2333`) |
 | `LAVALINK_PASSWORD` | 任意 | Lavalink の接続パスワード (`LAVALINK_SERVER_PASSWORD` と一致させる) |
@@ -321,6 +351,21 @@ Docker を使わずに直接実行することもできます。
 | `SERVER_ADDRESS` / `SERVER_PORT` / `LAVALINK_SERVER_PASSWORD` | 任意 | Lavalink サーバー本体の設定 (`LAVALINK_*` 側と合わせる) |
 | `UPTIME_KUMA_PUSH_URL` | 任意 | 設定すると [Uptime Kuma](https://github.com/louislam/uptime-kuma) へ死活監視の heartbeat を送信 |
 | `DEBUG` / `DEBUG_GUILD_ID` / `DEBUG_LOG_GUILD_ID` / `DEBUG_LOG_TEXT_CHANNEL_ID` | 任意 | 開発・デバッグ用の設定 |
+
+
+### ストレージの切り替え
+
+`STORAGE_BACKEND` で保存先を選べます。
+
+- **mongo (既定)**: `DB_URI` / `DB_NAME` の MongoDB を使います。ダッシュボード向けテレメトリも記録されます。
+- **json**: `data/mogutune.json` に保存します。MongoDB が不要で、デスクトップ起動向けです。テレメトリは無効になり、ダッシュボードは使用できません。
+
+JSONモードの注意点:
+
+- 単一プロセス前提です。同じデータファイルを複数のBotで同時に開かないでください。
+- 書き込みは一時ファイル + 原子的置換で行い、起動時に `data/mogutune.json.bak` を作ります。編集はBot停止中に行ってください。
+- JSONが壊れている場合は、データを消さずにエラーで停止します。`.bak` から復元してください。
+- プリセット一覧は本番の MongoDB から自動移行されません。必要なら手動で `presets` に追加してください。
 
 
 ### 効果音

@@ -5,13 +5,13 @@ from typing import get_args
 
 import discord
 from discord.ext import commands
-from mogutune_core.db import DBManager
 from pycord.localizer import Locale, t
 
 from mogutune.debug_logger import DebugLogger
 from mogutune.embeds import EmbedsTemplates
 from mogutune.localizations import Localization
 from mogutune.quiz import prepare_play, quiz_session_manager
+from mogutune.storage import storage
 from mogutune.url_query_labels import get_url_autocomplete_choice
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ class QuizCommands(discord.Cog):
 		self.i18n = i18n
 
 		# データベースから最新のプリセットを取得して整形する
-		presets = await DBManager.col_presets.find().to_list(length=100)
+		presets = await storage.list_presets(limit=100)
 		self.preset_list = presets
 
 		# 各言語の OptionChoice のリストを作成
@@ -70,7 +70,7 @@ class QuizCommands(discord.Cog):
 			# サーバーに登録されたお気に入りプレイリストを追加する (value は `playlist:<id>` 形式)
 			guild_id = ctx.interaction.guild_id
 			if guild_id is not None:
-				docs = await DBManager.col_playlists.find({"guild_id": guild_id}).to_list(length=100)
+				docs = await storage.list_playlists(guild_id, limit=100)
 				lang = str(ctx.interaction.locale) if ctx.interaction.locale else "en-GB"
 				for info in docs:
 					name = info.get("name", "")

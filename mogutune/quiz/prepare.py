@@ -5,7 +5,6 @@ from os import getenv
 
 import discord
 import sonolink
-from mogutune_core.db import DBManager
 from pycord.localizer import t
 from sonolink.models import Playlist as SonoPlaylist
 
@@ -18,6 +17,7 @@ from mogutune.normalizer import apply_normalization_limiter
 from mogutune.playlists import Playlist
 from mogutune.quiz.manager import quiz_session_manager
 from mogutune.quiz.permissions import check_voice_permissions
+from mogutune.storage import storage
 from mogutune.track_adapter import TrackCollection, unpack_search
 
 logger = logging.getLogger(__name__)
@@ -187,7 +187,7 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		# 登録済みのプリセット (お気に入りプレイリスト) が指定された場合は URL を取得して通常のURLとして扱う
 		if query.startswith("playlist:"):
 			preset_id = query[len("playlist:") :]
-			preset = Playlist.from_doc(await DBManager.col_playlists.find_one({"_id": preset_id, "guild_id": guild.id}))
+			preset = Playlist.from_doc(await storage.get_playlist(preset_id, guild.id))
 			if preset is None:
 				await _leave_vc(voice_channel.guild)
 				await safe_edit(msg, embed=EmbedsTemplates.error(description=t("cmd.play.playlist_not_found")))
