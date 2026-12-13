@@ -20,15 +20,9 @@ python main.py
 
 # ロケール差分チェック (core サブモジュールのテストで実施)
 # core ディレクトリで: uv run pytest tests/test_locales.py
-
-# ダッシュボード サーバー (dashboard/server)
-# ruff check . / ruff format . / uv run pytest
-
-# ダッシュボード クライアント (dashboard/client)
-# npm install / npm run dev / npm run build (tsc --noEmit + vite build)
 ```
 
-テストフレームワーク・型チェックは未導入 (core サブモジュールと dashboard/server には pytest あり)。
+テストフレームワーク・型チェックは未導入 (core サブモジュールには pytest あり)。
 
 ## Python / 環境
 
@@ -64,7 +58,7 @@ python main.py
   - `url_query_labels.py`: `/play` の URL オートコンプリート用に Spotify / YouTube / SoundCloud の URL 種別判定とローカライズ済みラベル生成
 - **テレメトリ (ダッシュボード向け)**: `mogutune/telemetry.py` が `command_logs` / `internal_errors` / `bot_status` / `guilds` / `quiz_history` への記録を集約する。すべて失敗しても本処理を止めない。`on_ready` で `ensure_indexes()`（TTL: command_logs 90日, internal_errors 180日）と `sync_guilds()` を実行し、30秒間隔の `report_bot_status` タスクが `QuizSession.status_snapshot()` と Lavalink ノード状態を `bot_status` へ書き込む。コマンドの成否は `client.py` の `on_application_command_completion` / `on_application_command_error` から記録し、`on_guild_join` / `on_guild_remove` で `guilds` を同期する。クイズ終了時は `session.py` が `quiz_history` を記録する
 - **メンテナンスモード**: `mogutune/maintenance.py` が `bot_state` (`_id = "maintenance"`) を読み書きする。`prepare_play` の冒頭で `fetch_state()` を確認し、有効なら `cmd.start.maintenance_mode` (またはダッシュボードで設定した任意メッセージ) を返して開始しない。ダッシュボードの `PUT /api/maintenance` と Bot の `/maintenance` コマンド (オーナー専用, `dev.py`) の両方から切り替えられる
-- **管理ダッシュボード**: `dashboard/` (モノレポ内、Bot とは独立したコンテナ)。`server/` は FastAPI + uv (MongoDB を読み、メンテナンスのみ書き込む)。`client/` は React 19 + Vite + TS + Tailwind v4 + DaisyUI 5 + lucide-react + TanStack Query + Recharts。デザインは「スタジオ計器盤」テーマ (ダーク固定のカスタム DaisyUI テーマ + LINE Seed JP (セルフホスト) / Zen Kaku Gothic New / IBM Plex Mono (後者2つは Google Fonts CDN))。認証は Cloudflare Access (Zero Trust) に一任し、オリジン側で `Cf-Access-Jwt-Assertion` を JWKS 検証 (`access.py`) するほか、更新系リクエストは Origin チェックで CSRF 対策する。`DASHBOARD_AUTH_DISABLED=true` は開発時のみ。集計は MongoDB の aggregation で行い、日付の区切りは `DASHBOARD_TIMEZONE` (デフォルト Asia/Tokyo)。API は `/api/status` `/api/guilds` `/api/commands/*` `/api/quiz/*` `/api/errors/*` `/api/maintenance`
+- **管理ダッシュボード**: 別リポジトリ ([MoguTune-Dashboard](https://github.com/Ezolys/MoguTune-Dashboard)) で管理する。Bot が書き込むテレメトリ用コレクションを読み、メンテナンスモード (`bot_state`) のみ書き込む
 
 ## 多言語
 
@@ -83,7 +77,7 @@ python main.py
 
 ## デプロイ
 
-`compose.yml` で `bot` + `lavalink` の2サービス（Bot 側は `./` を `/code/logs` にマウント、Lavalink 側は `./sfx` を `/opt/Lavalink/sfx` に `:ro` でマウント）。Bot イメージは `Dockerfile` で COPY 命令は指定ファイルのみ（全ファイルをコピーしない）。`core/` サブモジュールは editable インストールのため `/code/core` へコピーするので、**ビルド前に `git submodule update --init` が必須**。ビルドコンテキストは `.dockerignore` で `.venv` / `__pycache__` / `.git` などを除外する。Lavalink は `Dockerfile.lavalink` + `application.yml` の設定を使い、`lavasrc-plugin` と `youtube-plugin` が必須。環境変数はすべて `.env.example` に定義。Bot と Lavalink を別サーバーで動かす場合は `compose.bot.yml`（Bot のみ。`LAVALINK_HOST` は `${LAVALINK_HOST:?error}` で必須）と `compose.lavalink.yml`（Lavalink のみ。`./sfx` マウントはこちら側）を使い、それぞれ `docker compose -f compose.bot.yml up -d --build` / `docker compose -f compose.lavalink.yml up -d --build` で起動する。`lavalink-plugins` ボリュームは各 compose ファイルで top-level `volumes` に宣言する（未宣言だと Compose v5 以降で `invalid compose project` になる）。ダッシュボードは `compose.dashboard.yml`（`dashboard/Dockerfile` のマルチステージで client を build → FastAPI が `/app/static` を配信）で起動し、`127.0.0.1:${DASHBOARD_PORT:-8787}` にのみ公開する。cloudflared は同じホストで `http://localhost:8787` へルーティングし、Cloudflare Access の JWT をオリジン側でも検証する。
+`compose.yml` で `bot` + `lavalink` の2サービス（Bot 側は `./` を `/code/logs` にマウント、Lavalink 側は `./sfx` を `/opt/Lavalink/sfx` に `:ro` でマウント）。Bot イメージは `Dockerfile` で COPY 命令は指定ファイルのみ（全ファイルをコピーしない）。`core/` サブモジュールは editable インストールのため `/code/core` へコピーするので、**ビルド前に `git submodule update --init` が必須**。ビルドコンテキストは `.dockerignore` で `.venv` / `__pycache__` / `.git` などを除外する。Lavalink は `Dockerfile.lavalink` + `application.yml` の設定を使い、`lavasrc-plugin` と `youtube-plugin` が必須。環境変数はすべて `.env.example` に定義。Bot と Lavalink を別サーバーで動かす場合は `compose.bot.yml`（Bot のみ。`LAVALINK_HOST` は `${LAVALINK_HOST:?error}` で必須）と `compose.lavalink.yml`（Lavalink のみ。`./sfx` マウントはこちら側）を使い、それぞれ `docker compose -f compose.bot.yml up -d --build` / `docker compose -f compose.lavalink.yml up -d --build` で起動する。`lavalink-plugins` ボリュームは各 compose ファイルで top-level `volumes` に宣言する（未宣言だと Compose v5 以降で `invalid compose project` になる）。ダッシュボードは [MoguTune-Dashboard](https://github.com/Ezolys/MoguTune-Dashboard) の `compose.yml` で起動する。cloudflared は同じホストで `http://localhost:8787` へルーティングし、Cloudflare Access の JWT をオリジン側でも検証する。
 
 ## コードスタイル
 

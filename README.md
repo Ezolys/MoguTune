@@ -369,12 +369,11 @@ Spotify などの直接オーディオを取得することができないプラ
 ## 📚 関連リポジトリー
 
 ロジック部分のコードは[こっち](https://github.com/Ezolys/MoguTune-Core)に分離してあります。
+管理ダッシュボードは[こっち](https://github.com/Ezolys/MoguTune-Dashboard)に分離してあります。
 
 
 ## 📜 ライセンス
 
 [MIT License](LICENSE)
-
-サードパーティーライセンスは [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) を参照してください。
 
 Copyright (C) 2026 Milkeyyy
