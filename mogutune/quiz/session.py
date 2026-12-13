@@ -339,13 +339,15 @@ class QuizSession:
 		return embed
 
 	@staticmethod
-	def set_footer_track_info(embed: discord.Embed, track: SonoPlayable | None) -> discord.Embed:
-		"""トラックの追加情報を埋め込みのフッターへ設定する"""
+	def set_footer_track_info(embed: discord.Embed, track: SonoPlayable | None, analysis: bool | None = None) -> discord.Embed:
+		"""トラックの追加情報を埋め込みのフッターへ設定する (analysis が None 以外ならサビ解析状況も追記する)"""
 		if track is not None:
 			text = ""
 			if track.isrc is not None:
 				text += f"ISRC: {track.isrc}\n"
 			text += f"Source: {track.author} via {track.source_name}"
+			if analysis is not None:
+				text += "\n" + t("msg.q.footer.analysis_done" if analysis else "msg.q.footer.analysis_pending")
 			embed.set_footer(text=text)
 		return embed
 
@@ -561,6 +563,7 @@ class QuizSession:
 		self.q_results.setdefault(self.current_q_number, None)
 		self.q_wait_seconds = 4
 
+		analysis = await self.analysis_flag(track)
 		_title = self.format_track_title(track, with_author=True)
 		_embed = self.set_track_artwork(
 			EmbedsTemplates.info(
@@ -570,7 +573,7 @@ class QuizSession:
 			),
 			track,
 		)
-		_embed = self.set_footer_track_info(_embed, track)
+		_embed = self.set_footer_track_info(_embed, track, analysis)
 
 		# 結果表示と次の問題へボタンを送信する (早期に押された場合はリプレイをスキップする)
 		await self.announce_result_with_next(_embed)
@@ -786,6 +789,39 @@ class QuizSession:
 		"""トラックのYouTube URLを解決する (本体は track_adapter.resolve_youtube_url に移動)"""
 		return await resolve_youtube_url(track)
 
+	async def analysis_flag(self, track: SonoPlayable | None) -> bool | None:
+		"""トラックのサビ解析が完了しているかを返す (YouTube 直リンク以外・取得失敗時は None)"""
+		uri = track.uri if track is not None else None
+		if not isinstance(uri, str) or not ("youtube.com/watch" in uri or "youtu.be/" in uri):
+			return None
+		status = await YTMostReplayedAPI.get_analysis_status([uri])
+		if not isinstance(status, dict):
+			return None
+		items = status.get("items")
+		if isinstance(items, list) and items and isinstance(items[0], dict):
+			analyzed = items[0].get("analyzed")
+			if isinstance(analyzed, bool):
+				return analyzed
+		return None
+
+	async def _analysis_count_line(self) -> str:
+		"""出題対象のうち YouTube 直リンクのサビ解析済み件数を表示する行を返す"""
+		urls = [
+			uri
+			for uri in (track.uri for track in self.q_tracks or [])
+			if isinstance(uri, str) and ("youtube.com/watch" in uri or "youtu.be/" in uri)
+		]
+		if not urls:
+			return ""
+		status = await YTMostReplayedAPI.get_analysis_status(urls)
+		if not isinstance(status, dict):
+			return ""
+		analyzed = status.get("analyzed")
+		total = status.get("total")
+		if not isinstance(analyzed, int) or not isinstance(total, int) or total <= 0:
+			return ""
+		return "- " + t("msg.q.init.analysis_count", analyzed, total) + "\n"
+
 	def status_snapshot(self) -> dict:
 		"""ダッシュボード表示用のセッション状態を返す"""
 		return {
@@ -918,6 +954,9 @@ class QuizSession:
 			# ラウドネス解析の非同期先読み (問題1再生中に 2 問目以降の解析を完了させる)
 			normalizer.start_prefetch(self.q_tracks)
 
+			# 出題対象のサビ解析済み件数 (取得できなければ行を出さない)
+			analysis_line = await self._analysis_count_line()
+
 			logger.debug(f"クイズ開始: {self.guild_id}/{self.channel_id}")
 
 			logger.debug("Tracks Plugin Info")
@@ -937,7 +976,7 @@ class QuizSession:
 			# プレイヤー一覧の表示上限 (残りの記述と準備完了の案内が埋め込みの上限に収まるようにする)
 			player_budget = (
 				EMBED_DESCRIPTION_MAX
-				- len(t("msg.q.init.description", playlist_title, q_count, ""))
+				- len(t("msg.q.init.description", playlist_title, q_count, analysis_line, ""))
 				- len("\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}")))
 				- MARGIN
 			)
@@ -946,7 +985,7 @@ class QuizSession:
 			player_list_text = await self._player_list_text(player_budget)
 
 			# 埋め込みメッセージを生成
-			description = t("msg.q.init.description", playlist_title, q_count, player_list_text)
+			description = t("msg.q.init.description", playlist_title, q_count, analysis_line, player_list_text)
 			# 準備完了の案内行を追記 (ループ内の毎問更新では元の description に戻る)
 			description += "\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}"))
 			start_msg_embed = EmbedsTemplates.info(
@@ -1019,7 +1058,7 @@ class QuizSession:
 				# プレイヤー一覧テキストを更新する
 				logger.debug("- プレイヤー一覧更新")
 				start_msg.embeds[0].description = t(
-					"msg.q.init.description", playlist_title, q_count, await self._player_list_text(player_budget)
+					"msg.q.init.description", playlist_title, q_count, analysis_line, await self._player_list_text(player_budget)
 				)
 				await start_msg.edit(embed=start_msg.embeds[0])
 
