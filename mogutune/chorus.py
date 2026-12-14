@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import traceback
 from os import getenv
@@ -6,6 +7,9 @@ from typing import ClassVar
 from httpx2 import AsyncClient
 
 logger = logging.getLogger(__name__)
+
+# 先読みタスクの参照保持 (GC による中断を防ぐ)
+_prefetch_tasks: set[asyncio.Task[int | None]] = set()
 
 
 class YTMostReplayedAPI:
@@ -34,6 +38,14 @@ class YTMostReplayedAPI:
 			logger.error("YTMostReplayedAPI 情報取得失敗")
 			logger.error(traceback.format_exc())
 		return None
+
+	@classmethod
+	def start_analysis_prefetch(cls, urls: list[str]) -> None:
+		"""サビ解析をバックグラウンドで開始する (結果は使わない。バックエンドへの解析依頼が目的)"""
+		for url in dict.fromkeys(urls):
+			task = asyncio.create_task(cls.get_chorus_info(url))
+			_prefetch_tasks.add(task)
+			task.add_done_callback(_prefetch_tasks.discard)
 
 	@classmethod
 	async def get_analysis_status(cls, urls: list[str]) -> dict | None:

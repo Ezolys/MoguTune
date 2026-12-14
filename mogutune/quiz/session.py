@@ -4,6 +4,7 @@ import logging
 import posixpath
 import random
 import traceback
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from os import getenv
 
@@ -169,6 +170,8 @@ class QuizSession:
 	"""準備完了待ちイベント"""
 	READY_TIMEOUT_SECONDS: int = 90
 	"""準備完了待ちのタイムアウト (秒)"""
+	ANALYSIS_POLL_INTERVAL_SECONDS: float = 5.0
+	"""サビ解析進捗のポーリング間隔 (秒)"""
 	ready_votes: set[int] = field(default_factory=set)
 	"""準備完了を宣言したユーザーID"""
 	ready_threshold: str = "majority"
@@ -806,25 +809,53 @@ class QuizSession:
 				return analyzed
 		return None
 
-	async def _analysis_count_line(self) -> str:
-		"""出題対象のサビ解析済み件数を表示する行を返す (YouTube URL は並列解決する)"""
+	async def _resolved_youtube_urls(self) -> list[str]:
+		"""出題対象の YouTube URL を並列解決する (解析対象外の曲は除く)"""
 		tracks = [track for track in self.q_tracks or [] if track.uri is not None]
 		if not tracks:
-			return ""
+			return []
 		resolved = await asyncio.gather(*(resolve_youtube_url(track) for track in tracks), return_exceptions=True)
-		urls = [
-			url for url in resolved if isinstance(url, str) and ("youtube.com/watch" in url or "youtu.be/" in url)
-		]
+		return [url for url in resolved if isinstance(url, str) and ("youtube.com/watch" in url or "youtu.be/" in url)]
+
+	async def _analysis_progress_line(self) -> tuple[str, bool]:
+		"""出題対象のサビ解析状況を注釈行と完了フラグで返す (取得できなければ空行・False)"""
+		urls = await self._resolved_youtube_urls()
 		if not urls:
-			return ""
+			return "", False
 		status = await YTMostReplayedAPI.get_analysis_status(urls)
 		if not isinstance(status, dict):
-			return ""
+			return "", False
 		analyzed = status.get("analyzed")
 		total = status.get("total")
 		if not isinstance(analyzed, int) or not isinstance(total, int) or total <= 0:
-			return ""
-		return "- " + t("msg.q.init.analysis_count", analyzed, total) + "\n"
+			return "", False
+		if analyzed >= total:
+			return "> ✅ " + t("msg.q.init.analysis_complete", analyzed, total) + "\n", True
+		return "> ⏳ " + t("msg.q.init.analysis_progress", analyzed, total) + "\n", False
+
+	async def _poll_analysis_progress(
+		self,
+		start_msg: discord.Message,
+		render: Callable[[str], str],
+		latest: dict[str, str],
+	) -> None:
+		"""準備完了待ちの間、サビ解析の進捗を開始メッセージへ表示する (完了 or キャンセルまで)"""
+		while True:
+			await asyncio.sleep(self.ANALYSIS_POLL_INTERVAL_SECONDS)
+			done = False
+			try:
+				line, done = await self._analysis_progress_line()
+				if line:
+					latest["line"] = line
+					embed = start_msg.embeds[0]
+					embed.description = render(line)
+					await start_msg.edit(embed=embed)
+			except discord.errors.NotFound:
+				return
+			except Exception:
+				logger.debug("サビ解析の進捗表示更新に失敗しました", exc_info=True)
+			if done:
+				return
 
 	def status_snapshot(self) -> dict:
 		"""ダッシュボード表示用のセッション状態を返す"""
@@ -958,8 +989,11 @@ class QuizSession:
 			# ラウドネス解析の非同期先読み (問題1再生中に 2 問目以降の解析を完了させる)
 			normalizer.start_prefetch(self.q_tracks)
 
-			# 出題対象のサビ解析済み件数 (取得できなければ行を出さない)
-			analysis_line = await self._analysis_count_line()
+			# サビ解析の先読み (準備完了待ちの進捗表示のため、バックエンドへ解析を依頼する)
+			YTMostReplayedAPI.start_analysis_prefetch(await self._resolved_youtube_urls())
+
+			# 出題対象のサビ解析状況 (取得できなければ行を出さない)
+			analysis_line, _ = await self._analysis_progress_line()
 
 			logger.debug(f"クイズ開始: {self.guild_id}/{self.channel_id}")
 
@@ -991,7 +1025,8 @@ class QuizSession:
 			# 埋め込みメッセージを生成
 			description = t("msg.q.init.description", playlist_title, q_count, analysis_line, player_list_text)
 			# 準備完了の案内行を追記 (ループ内の毎問更新では元の description に戻る)
-			description += "\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}"))
+			ready_hint = "\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}"))
+			description += ready_hint
 			start_msg_embed = EmbedsTemplates.info(
 				title=t("msg.q.init.title"),
 				description=description,
@@ -1004,6 +1039,16 @@ class QuizSession:
 				self.playing = False
 				self.reset()
 				return False
+
+			# 準備完了待ちの間、サビ解析の進捗を開始メッセージへ表示する (準備完了・タイムアウト・解析完了で停止)
+			latest_analysis = {"line": analysis_line}
+			analysis_poll = asyncio.create_task(
+				self._poll_analysis_progress(
+					start_msg,
+					lambda line: t("msg.q.init.description", playlist_title, q_count, line, player_list_text) + ready_hint,
+					latest_analysis,
+				)
+			)
 
 			# 準備完了待ち (条件成立またはタイムアウトまで)
 			self.READY.clear()
@@ -1026,6 +1071,15 @@ class QuizSession:
 				self.playing = False
 				self.reset()
 				return False
+			finally:
+				analysis_poll.cancel()
+				try:
+					await analysis_poll
+				except asyncio.CancelledError:
+					pass
+				except Exception:
+					logger.debug("サビ解析の進捗表示タスクが失敗しました", exc_info=True)
+				analysis_line = latest_analysis["line"]
 			if not self.playing:
 				try:
 					await start_msg.delete()
@@ -1035,9 +1089,12 @@ class QuizSession:
 					logger.exception("準備完了メッセージの削除に失敗しました")
 				return False  # 待機中に end() された場合 (全員退出など)
 
-			# 準備完了成立後は start_msg から準備完了ボタンを外す
+			# 準備完了成立後は start_msg から準備完了ボタンを外す (最終的な解析状況も反映する)
 			try:
-				await start_msg.edit(view=None)
+				start_msg.embeds[0].description = (
+					t("msg.q.init.description", playlist_title, q_count, analysis_line, player_list_text) + ready_hint
+				)
+				await start_msg.edit(embed=start_msg.embeds[0], view=None)
 			except discord.errors.NotFound:
 				pass
 
