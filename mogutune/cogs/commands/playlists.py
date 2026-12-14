@@ -8,7 +8,6 @@ import discord
 import sonolink
 import uuid_utils as uuid
 from discord.ext import commands
-from mogutune_core.db import DBManager
 from pycord.localizer import t
 from sonolink.models import Playable as SonoPlayable
 from sonolink.models import Playlist as SonoPlaylist
@@ -18,6 +17,7 @@ from mogutune.debug_logger import DebugLogger
 from mogutune.embeds import EmbedsTemplates
 from mogutune.playlists import MAX_PLAYLISTS_PER_GUILD, Playlist
 from mogutune.quiz.results import paginate_lines
+from mogutune.storage import storage
 from mogutune.track_adapter import unpack_search
 from mogutune.url_query_labels import get_url_autocomplete_choice
 
@@ -99,10 +99,7 @@ class PlaylistCommands(discord.Cog):
 		guild_id = ctx.interaction.guild_id
 		if guild_id is None:
 			return []
-		query: dict[str, object] = {"guild_id": guild_id}
-		if ctx.value != "":
-			query["name"] = {"$regex": ctx.value, "$options": "i"}
-		docs = await DBManager.col_playlists.find(query).to_list(length=MAX_PLAYLISTS_PER_GUILD)
+		docs = await storage.list_playlists(guild_id, query=ctx.value or None, limit=MAX_PLAYLISTS_PER_GUILD)
 		choices: list[discord.OptionChoice] = []
 		for doc in docs:
 			name = doc.get("name", "")
@@ -149,7 +146,7 @@ class PlaylistCommands(discord.Cog):
 			await ctx.defer(ephemeral=True)
 
 			# ギルドごとの上限チェック
-			playlist_count = await DBManager.col_playlists.count_documents({"guild_id": ctx.guild_id})
+			playlist_count = await storage.count_playlists(ctx.guild_id)
 			if playlist_count >= MAX_PLAYLISTS_PER_GUILD:
 				await ctx.followup.send(
 					embed=EmbedsTemplates.error(description=t("cmd.playlist.error.guild_limit")),
@@ -158,7 +155,7 @@ class PlaylistCommands(discord.Cog):
 				return
 
 			# 同じ URL の重複登録チェック
-			if await DBManager.col_playlists.find_one({"guild_id": ctx.guild_id, "url": url}) is not None:
+			if await storage.find_playlist_by_url(ctx.guild_id, url) is not None:
 				await ctx.followup.send(
 					embed=EmbedsTemplates.warning(description=t("cmd.playlist.add.error.already_registered")),
 					ephemeral=True,
@@ -186,7 +183,7 @@ class PlaylistCommands(discord.Cog):
 				"author_id": ctx.author.id,
 				"created_at": datetime.datetime.now(tz=datetime.UTC),
 			}
-			await DBManager.col_playlists.insert_one(doc)
+			await storage.add_playlist(doc)
 
 			await ctx.followup.send(
 				embed=EmbedsTemplates.success(description=t("cmd.playlist.add.registered", preset_name, track_count, url)),
@@ -207,9 +204,7 @@ class PlaylistCommands(discord.Cog):
 		# ギルド限定コマンドのため guild_id は必ず存在する
 		assert ctx.guild_id is not None  # noqa: S101
 		try:
-			docs = (
-				await DBManager.col_playlists.find({"guild_id": ctx.guild_id}).sort("created_at", 1).to_list(length=MAX_PLAYLISTS_PER_GUILD)
-			)
+			docs = await storage.list_playlists(ctx.guild_id, limit=MAX_PLAYLISTS_PER_GUILD)
 			playlists = [pl for pl in (Playlist.from_doc(doc) for doc in docs) if pl is not None]
 			if not playlists:
 				await ctx.respond(
@@ -246,7 +241,7 @@ class PlaylistCommands(discord.Cog):
 		# ギルド限定コマンドのため guild_id は必ず存在する
 		assert ctx.guild_id is not None  # noqa: S101
 		try:
-			update: dict[str, str] = {}
+			update: dict[str, object] = {}
 			if name is not None:
 				update["name"] = name
 			if description is not None:
@@ -258,11 +253,8 @@ class PlaylistCommands(discord.Cog):
 				)
 				return
 
-			result = await DBManager.col_playlists.update_one(
-				{"_id": playlist, "guild_id": ctx.guild_id},
-				{"$set": update},
-			)
-			if result.matched_count == 0:
+			updated = await storage.update_playlist(playlist, ctx.guild_id, update)
+			if not updated:
 				await ctx.respond(
 					embed=EmbedsTemplates.error(description=t("cmd.playlist.error.not_found")),
 					ephemeral=True,
@@ -288,8 +280,7 @@ class PlaylistCommands(discord.Cog):
 		# ギルド限定コマンドのため guild_id は必ず存在する
 		assert ctx.guild_id is not None  # noqa: S101
 		try:
-			result = await DBManager.col_playlists.delete_one({"_id": playlist, "guild_id": ctx.guild_id})
-			if result.deleted_count == 0:
+			if not await storage.delete_playlist(playlist, ctx.guild_id):
 				await ctx.respond(
 					embed=EmbedsTemplates.error(description=t("cmd.playlist.error.not_found")),
 					ephemeral=True,
@@ -315,7 +306,7 @@ class PlaylistCommands(discord.Cog):
 		# ギルド限定コマンドのため guild_id は必ず存在する
 		assert ctx.guild_id is not None  # noqa: S101
 		try:
-			doc = await DBManager.col_playlists.find_one({"_id": playlist, "guild_id": ctx.guild_id})
+			doc = await storage.get_playlist(playlist, ctx.guild_id)
 			pl = Playlist.from_doc(doc)
 			if pl is None:
 				await ctx.respond(

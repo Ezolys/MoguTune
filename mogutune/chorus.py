@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import traceback
 from os import getenv
@@ -7,6 +8,9 @@ from httpx2 import AsyncClient
 
 logger = logging.getLogger(__name__)
 
+# 先読みタスクの参照保持 (GC による中断を防ぐ)
+_prefetch_tasks: set[asyncio.Task[int | None]] = set()
+
 
 class YTMostReplayedAPI:
 	_API_URL: ClassVar[str] = getenv("BACKEND_API_URL", "http://localhost") + "/"
@@ -14,7 +18,7 @@ class YTMostReplayedAPI:
 
 	@classmethod
 	async def get_chorus_info(cls, youtube_url: str) -> int | None:
-		"""YTMostReplayedAPI サビ部分のデータを取得して、再生位置 (ミリ秒) を返す"""
+		"""YTMostReplayedAPI サビ部分のデータを取得して、サビ開始2秒前の再生位置 (ミリ秒) を返す"""
 		logger.debug("YTMostReplayedAPI 情報取得")
 		try:
 			res = await cls.cl.get(
@@ -28,8 +32,37 @@ class YTMostReplayedAPI:
 				if d.get("data") is not None:
 					start_time = d["data"].get("start_time")
 					if start_time is not None:
-						return int(start_time * 1000)
+						# サビ頭からではなく2秒前から再生する
+						return max(int(start_time * 1000) - 2000, 0)
 		except Exception:
 			logger.error("YTMostReplayedAPI 情報取得失敗")
 			logger.error(traceback.format_exc())
+		return None
+
+	@classmethod
+	def start_analysis_prefetch(cls, urls: list[str]) -> None:
+		"""サビ解析をバックグラウンドで開始する (結果は使わない。バックエンドへの解析依頼が目的)"""
+		for url in dict.fromkeys(urls):
+			task = asyncio.create_task(cls.get_chorus_info(url))
+			_prefetch_tasks.add(task)
+			task.add_done_callback(_prefetch_tasks.discard)
+
+	@classmethod
+	async def get_analysis_status(cls, urls: list[str]) -> dict | None:
+		"""サビ解析の完了状況を取得する (失敗時は None)"""
+		logger.debug("サビ解析ステータス取得")
+		try:
+			res = await cls.cl.post(
+				cls._API_URL + "analysis/status",
+				json={"urls": urls},
+				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
+				timeout=5,
+			)
+			if res.status_code == 200:
+				d = res.json()
+				data = d.get("data")
+				if isinstance(data, dict):
+					return data
+		except Exception:
+			logger.exception("サビ解析ステータス取得失敗")
 		return None

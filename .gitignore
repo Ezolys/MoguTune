@@ -30,3 +30,7 @@ mogutune/activity/
 /tests/
 .opencode/
 .openchamber/
+
+# Windows launcher / local JSON storage
+/runtime/
+/data/

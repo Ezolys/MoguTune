@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING
 from mogutune_core.db import DBManager
 from pymongo import UpdateOne
 
+from mogutune.storage import storage
+
 if TYPE_CHECKING:
 	from collections.abc import Iterable
 
@@ -107,6 +109,8 @@ class GuildInfo:
 
 async def ensure_indexes() -> None:
 	"""テレメトリ用コレクションのインデックスを作成する (失敗しても起動処理は継続させる)"""
+	if not storage.telemetry_enabled:
+		return
 	try:
 		col_commands = _collection("command_logs")
 		await col_commands.create_index("created_at", expireAfterSeconds=COMMAND_LOG_TTL_DAYS * SECONDS_PER_DAY)
@@ -125,6 +129,8 @@ async def ensure_indexes() -> None:
 
 async def record_command(record: CommandRecord) -> None:
 	"""コマンド実行ログを記録する (失敗しても呼び出し元の処理は継続させる)"""
+	if not storage.telemetry_enabled:
+		return
 	try:
 		await _collection("command_logs").insert_one(
 			{
@@ -146,6 +152,8 @@ async def record_command(record: CommandRecord) -> None:
 
 async def record_error(error_code: str, record: ErrorRecord) -> None:
 	"""内部エラーを記録する (失敗しても呼び出し元の処理は継続させる)"""
+	if not storage.telemetry_enabled:
+		return
 	try:
 		await _collection("internal_errors").insert_one(
 			{
@@ -166,6 +174,8 @@ async def record_error(error_code: str, record: ErrorRecord) -> None:
 
 async def update_bot_status(status: dict) -> None:
 	"""稼働状況のスナップショットを保存する (失敗しても呼び出し元の処理は継続させる)"""
+	if not storage.telemetry_enabled:
+		return
 	try:
 		now = utcnow()
 		await _collection("bot_status").update_one(
@@ -197,6 +207,8 @@ def _guild_set(info: GuildInfo, now: datetime.datetime) -> dict:
 
 async def sync_guilds(guilds: Iterable[GuildInfo]) -> None:
 	"""サーバー一覧を同期する (渡された一覧に無いサーバーは削除する。失敗しても起動処理は継続させる)"""
+	if not storage.telemetry_enabled:
+		return
 	try:
 		infos = list(guilds)
 		now = utcnow()
@@ -209,6 +221,8 @@ async def sync_guilds(guilds: Iterable[GuildInfo]) -> None:
 
 async def upsert_guild(info: GuildInfo) -> None:
 	"""サーバー1件を追加・更新する (失敗しても呼び出し元の処理は継続させる)"""
+	if not storage.telemetry_enabled:
+		return
 	try:
 		await _collection("guilds").update_one({"_id": info.id}, _guild_set(info, utcnow()), upsert=True)
 	except Exception:
@@ -217,6 +231,8 @@ async def upsert_guild(info: GuildInfo) -> None:
 
 async def remove_guild(guild_id: int) -> None:
 	"""サーバー1件を削除する (失敗しても呼び出し元の処理は継続させる)"""
+	if not storage.telemetry_enabled:
+		return
 	try:
 		await _collection("guilds").delete_one({"_id": guild_id})
 	except Exception:
@@ -225,6 +241,8 @@ async def remove_guild(guild_id: int) -> None:
 
 async def record_quiz_history(history: QuizHistory) -> None:
 	"""クイズ履歴を記録する (失敗しても呼び出し元の処理は継続させる)"""
+	if not storage.telemetry_enabled:
+		return
 	try:
 		await _collection("quiz_history").insert_one(
 			{

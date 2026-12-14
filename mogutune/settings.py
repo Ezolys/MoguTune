@@ -6,7 +6,7 @@ import dataclasses
 import logging
 from typing import get_type_hints
 
-from mogutune_core.db import DBManager
+from mogutune.storage import storage
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +58,7 @@ class GuildSettingsManager:
 		if cached is not None:
 			return cached
 		logger.debug("ギルド設定を取得: %d", guild_id)
-		doc = await DBManager.col_guild_settings.find_one({"_id": guild_id})
+		doc = await storage.get_guild_settings(guild_id)
 		settings = GuildSettings.from_doc(doc)
 		self.settings[guild_id] = settings
 		return settings
@@ -70,9 +70,8 @@ class GuildSettingsManager:
 		if invalid:
 			message = f"不正な設定項目: {sorted(invalid)}"
 			raise ValueError(message)
-		# DB へ書き込んでからキャッシュを再構築する (書込失敗時にキャッシュと DB が乖離しないように)
-		await DBManager.col_guild_settings.update_one({"_id": guild_id}, {"$set": kwargs}, upsert=True)
-		doc = await DBManager.col_guild_settings.find_one({"_id": guild_id})
+		# ストレージへ書き込んでからキャッシュを再構築する (書込失敗時にキャッシュとストレージが乖離しないように)
+		doc = await storage.set_guild_settings(guild_id, kwargs)
 		settings = GuildSettings.from_doc(doc)
 		self.settings[guild_id] = settings
 		logger.debug("ギルド設定を更新: %d - %s", guild_id, kwargs)

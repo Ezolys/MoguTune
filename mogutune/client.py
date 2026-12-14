@@ -3,7 +3,6 @@ import json
 import logging
 import math
 import os
-import sys
 import traceback
 from asyncio import sleep, wait_for
 from os import getenv
@@ -11,7 +10,6 @@ from os import getenv
 import discord
 import sonolink
 from discord.ext import commands, tasks
-from mogutune_core.db import DBManager
 from pycord.localizer import t
 from sonolink.models import InactivitySettings
 
@@ -22,6 +20,7 @@ from mogutune.embeds import EmbedsTemplates
 from mogutune.kumasan import KumaSan
 from mogutune.localizations import Localization
 from mogutune.logger import setup_logging
+from mogutune.storage import storage
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -381,30 +380,33 @@ async def on_connect() -> None:
 # 準備完了時
 @client.listen()
 async def on_ready() -> None:
-	# DBへ接続
+	# ストレージへ接続 (失敗したら DB 未接続のまま動かさない)
 	try:
-		await DBManager.connect()
-	except ConnectionError:
-		sys.exit(1)
+		await storage.connect()
+	except Exception:
+		logger.exception("ストレージの初期化に失敗しました")
+		os._exit(1)
 
 	# 内部エラー報告機能の初期化
-	try:
-		logger.info("デバッグ用サーバー/チャンネル取得")
-		debug_gd_id = getenv("DEBUG_LOG_GUILD_ID", "")
-		debug_ch_id = getenv("DEBUG_LOG_TEXT_CHANNEL_ID", "")
-		DebugLogger.debug_guild = client.get_guild(int(debug_gd_id))
-		DebugLogger.debug_channel = await DebugLogger.debug_guild.fetch_channel(debug_ch_id)
-		if DebugLogger.debug_guild:
-			logger.info("- サーバー: %s (ID: %d)", DebugLogger.debug_guild.name, DebugLogger.debug_guild.id)
-		else:
-			logger.warning("- サーバーが見つかりません: %s", debug_gd_id)
-		if DebugLogger.debug_channel:
-			logger.info("- チャンネル: %s (ID: %d)", DebugLogger.debug_channel.name, DebugLogger.debug_channel.id)
-		else:
-			logger.warning("- チャンネルが見つかりません: %s", debug_ch_id)
-	except Exception:
-		logger.error("内部エラー報告機能の初期化に失敗")
-		logger.error(traceback.format_exc())
+	debug_gd_id = getenv("DEBUG_LOG_GUILD_ID", "").strip()
+	debug_ch_id = getenv("DEBUG_LOG_TEXT_CHANNEL_ID", "").strip()
+	if not debug_gd_id or not debug_ch_id:
+		logger.info("内部エラー報告機能は無効 (DEBUG_LOG_* 未設定)")
+	else:
+		try:
+			logger.info("デバッグ用サーバー/チャンネル取得")
+			DebugLogger.debug_guild = client.get_guild(int(debug_gd_id))
+			DebugLogger.debug_channel = await DebugLogger.debug_guild.fetch_channel(debug_ch_id)
+			if DebugLogger.debug_guild:
+				logger.info("- サーバー: %s (ID: %d)", DebugLogger.debug_guild.name, DebugLogger.debug_guild.id)
+			else:
+				logger.warning("- サーバーが見つかりません: %s", debug_gd_id)
+			if DebugLogger.debug_channel:
+				logger.info("- チャンネル: %s (ID: %d)", DebugLogger.debug_channel.name, DebugLogger.debug_channel.id)
+			else:
+				logger.warning("- チャンネルが見つかりません: %s", debug_ch_id)
+		except Exception:
+			logger.exception("内部エラー報告機能の初期化に失敗")
 
 	# ダッシュボード向けテレメトリの初期化 (失敗しても on_ready の残りを止めない)
 	try:
@@ -432,11 +434,12 @@ async def on_ready() -> None:
 	# Lavalink 接続監視ループ開始
 	check_lavalink_nodes.start()
 
-	# ダッシュボード向けの稼働状況記録・サーバー一覧同期を開始
-	if not report_bot_status.is_running():
-		report_bot_status.start()
-	if not refresh_guilds.is_running():
-		refresh_guilds.start()
+	# ダッシュボード向けの稼働状況記録・サーバー一覧同期を開始 (JSONモードでは不要)
+	if storage.telemetry_enabled:
+		if not report_bot_status.is_running():
+			report_bot_status.start()
+		if not refresh_guilds.is_running():
+			refresh_guilds.start()
 
 
 # サーバー参加時

@@ -8,8 +8,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from mogutune_core.db import DBManager
-from pymongo import UpdateOne
+from mogutune.storage import storage
 
 if TYPE_CHECKING:
 	import datetime
@@ -87,41 +86,24 @@ async def record_quiz_results(guild_id: int, stats: list[QuizStats], now: dateti
 	"""クイズ結果を leaderboard コレクションへ加算する"""
 	if not stats:
 		return
-	operations = [
-		UpdateOne(
-			{"_id": f"{guild_id}:{s.user_id}", "guild_id": guild_id, "user_id": s.user_id},
-			{
-				"$inc": {"correct": s.correct, "questions": s.questions, "quizzes": 1},
-				"$set": {"updated_at": now},
-				"$setOnInsert": {"created_at": now},
-			},
-			upsert=True,
-		)
-		for s in stats
-	]
+	payload = [{"user_id": s.user_id, "correct": s.correct, "questions": s.questions} for s in stats]
 	logger.debug("リーダーボードへ記録: %d (%d人)", guild_id, len(stats))
-	await DBManager.col_leaderboard.bulk_write(operations)
+	await storage.apply_quiz_results(guild_id, payload, now)
 
 
 async def fetch_top(guild_id: int, limit: int) -> list[LeaderboardEntry]:
 	"""ギルドの上位エントリを取得する (正解数降順・同数はID昇順)"""
-	docs = (
-		await DBManager.col_leaderboard.find({"guild_id": guild_id})
-		.sort([("correct", -1), ("user_id", 1)])
-		.limit(limit)
-		.to_list(length=limit)
-	)
+	docs = await storage.top_leaderboard(guild_id, limit)
 	return [entry for entry in (LeaderboardEntry.from_doc(doc) for doc in docs) if entry is not None]
 
 
 async def fetch_rank(guild_id: int, user_id: int) -> tuple[int, LeaderboardEntry | None]:
 	"""ユーザーの順位 (1始まり・同点同順) と自分のエントリを返す (記録がない場合は (0, None))"""
-	doc = await DBManager.col_leaderboard.find_one({"_id": f"{guild_id}:{user_id}"})
+	rank, doc = await storage.get_leaderboard_rank(guild_id, user_id)
 	entry = LeaderboardEntry.from_doc(doc)
 	if entry is None:
 		return 0, None
-	higher = await DBManager.col_leaderboard.count_documents({"guild_id": guild_id, "correct": {"$gt": entry.correct}})
-	return higher + 1, entry
+	return rank, entry
 
 
 if __name__ == "__main__":

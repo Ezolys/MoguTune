@@ -6,10 +6,10 @@ from os import getenv
 
 import httpx2 as httpx
 import sonolink
-from mogutune_core.db import DBManager
 from sonolink.models import Filters
 from sonolink.models import Playable as SonoPlayable
 
+from mogutune.storage import storage
 from mogutune.track_adapter import resolve_youtube_url
 
 logger = logging.getLogger(__name__)
@@ -71,21 +71,19 @@ def _cache_negative(uri: str) -> None:
 		_neg_lru.pop(next(iter(_neg_lru)))
 
 
-async def _mongo_lufs(uri: str) -> float | None:
-	"""MongoDB loudness_cache から LUFS を読み込む (失敗・不在は None)"""
+async def _storage_lufs(uri: str) -> float | None:
+	"""ストレージ (loudness_cache) から LUFS を読み込む (失敗・不在は None)"""
 	try:
-		doc = await DBManager.db.get_collection("loudness_cache").find_one({"_id": uri})
+		return await storage.get_lufs(uri)
 	except Exception:
 		logger.exception("loudness_cache の読み込みに失敗しました: %s", uri)
 		return None
-	lufs = doc.get("lufs") if doc is not None else None
-	return lufs if isinstance(lufs, (int, float)) else None
 
 
-async def _mongo_save(uri: str, lufs: float) -> None:
-	"""MongoDB loudness_cache へ保存する (失敗は無視)"""
+async def _storage_save(uri: str, lufs: float) -> None:
+	"""ストレージ (loudness_cache) へ保存する (失敗は無視)"""
 	try:
-		await DBManager.db.get_collection("loudness_cache").replace_one({"_id": uri}, {"_id": uri, "lufs": lufs}, upsert=True)
+		await storage.set_lufs(uri, lufs)
 	except Exception:
 		logger.exception("loudness_cache への保存に失敗しました: %s", uri)
 
@@ -108,11 +106,11 @@ async def _api_lufs(uri: str) -> float | None:
 
 async def _resolve_lufs(uri: str) -> float | None:
 	"""LUFS を解析してキャッシュに保存する (バックグラウンド解析タスク本体。解析完了で値不明ならネガティブキャッシュ)"""
-	lufs = await _mongo_lufs(uri)
+	lufs = await _storage_lufs(uri)
 	if lufs is None and API_URL:
 		lufs = await _api_lufs(uri)
 		if lufs is not None:
-			await _mongo_save(uri, lufs)
+			await _storage_save(uri, lufs)
 	if lufs is not None:
 		_cache_lru(uri, lufs)
 	else:
