@@ -4,6 +4,7 @@ import logging
 import posixpath
 import random
 import traceback
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from os import getenv
 
@@ -41,6 +42,9 @@ from mogutune.track_adapter import TrackCollection, resolve_youtube_url, to_core
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
+
+# 開始メッセージの進捗ポーリングタスクの参照保持 (GC による中断を防ぐ)
+_poll_tasks: set[asyncio.Task[None]] = set()
 
 # SFX に許可する Lavalink 内ディレクトリ (local ソースで identifier 解決する)
 SFX_LOCAL_DIR = "/opt/Lavalink/sfx/"
@@ -169,6 +173,8 @@ class QuizSession:
 	"""準備完了待ちイベント"""
 	READY_TIMEOUT_SECONDS: int = 90
 	"""準備完了待ちのタイムアウト (秒)"""
+	ANALYSIS_POLL_INTERVAL_SECONDS: float = 5.0
+	"""サビ解析進捗のポーリング間隔 (秒)"""
 	ready_votes: set[int] = field(default_factory=set)
 	"""準備完了を宣言したユーザーID"""
 	ready_threshold: str = "majority"
@@ -292,17 +298,15 @@ class QuizSession:
 		"""トラックのラウドネス補正後の再生音量を返す (補正できない場合は元の音量)"""
 		return await normalizer.resolve_volume(track, self.PL_VOLUME)
 
-	async def _wait_lufs_analysis(self, start_msg: discord.Message) -> None:
-		"""全曲のラウドネス解析完了を待つ (進捗を準備完了メッセージの埋め込みに表示する)"""
+	async def _wait_lufs_analysis(self, state: dict[str, str], edit: Callable[[], Awaitable[None]]) -> None:
+		"""全曲のラウドネス解析完了を待つ (進捗を開始メッセージの末尾に表示する)"""
 		if not (normalizer.ENABLED and normalizer.API_URL) or not self.q_tracks:
 			return
-		base_desc = start_msg.embeds[0].description
 
 		async def _progress(done: int, total: int) -> None:
+			state["lufs"] = f"⏳ {t('msg.q.init.lufs_progress', done, total)}"
 			try:
-				embed = start_msg.embeds[0]
-				embed.description = f"{base_desc}\n\n⏳ {t('msg.q.init.lufs_progress', done, total)}"
-				await start_msg.edit(embed=embed)
+				await edit()
 			except discord.errors.NotFound:
 				pass
 			except Exception:
@@ -311,10 +315,9 @@ class QuizSession:
 		try:
 			await normalizer.prefetch(self.q_tracks, progress=_progress if normalizer.PROGRESS else None)
 		finally:
+			state["lufs"] = ""
 			try:
-				embed = start_msg.embeds[0]
-				embed.description = base_desc
-				await start_msg.edit(embed=embed)
+				await edit()
 			except Exception:
 				logger.debug("ラウドネス解析の進捗表示の復元に失敗しました", exc_info=True)
 
@@ -339,13 +342,15 @@ class QuizSession:
 		return embed
 
 	@staticmethod
-	def set_footer_track_info(embed: discord.Embed, track: SonoPlayable | None) -> discord.Embed:
-		"""トラックの追加情報を埋め込みのフッターへ設定する"""
+	def set_footer_track_info(embed: discord.Embed, track: SonoPlayable | None, analysis: bool | None = None) -> discord.Embed:
+		"""トラックの追加情報を埋め込みのフッターへ設定する (analysis が None 以外ならサビ解析状況も追記する)"""
 		if track is not None:
 			text = ""
 			if track.isrc is not None:
 				text += f"ISRC: {track.isrc}\n"
 			text += f"Source: {track.author} via {track.source_name}"
+			if analysis is not None:
+				text += "\n" + t("msg.q.footer.analysis_done" if analysis else "msg.q.footer.analysis_pending")
 			embed.set_footer(text=text)
 		return embed
 
@@ -561,6 +566,7 @@ class QuizSession:
 		self.q_results.setdefault(self.current_q_number, None)
 		self.q_wait_seconds = 4
 
+		analysis = await self.analysis_flag(track)
 		_title = self.format_track_title(track, with_author=True)
 		_embed = self.set_track_artwork(
 			EmbedsTemplates.info(
@@ -570,7 +576,7 @@ class QuizSession:
 			),
 			track,
 		)
-		_embed = self.set_footer_track_info(_embed, track)
+		_embed = self.set_footer_track_info(_embed, track, analysis)
 
 		# 結果表示と次の問題へボタンを送信する (早期に押された場合はリプレイをスキップする)
 		await self.announce_result_with_next(_embed)
@@ -786,6 +792,66 @@ class QuizSession:
 		"""トラックのYouTube URLを解決する (本体は track_adapter.resolve_youtube_url に移動)"""
 		return await resolve_youtube_url(track)
 
+	async def analysis_flag(self, track: SonoPlayable | None) -> bool | None:
+		"""トラックのサビ解析が完了しているかを返す (YouTube に解決できない・取得失敗時は None)"""
+		if track is None:
+			return None
+		uri = await resolve_youtube_url(track)
+		if not isinstance(uri, str) or not ("youtube.com/watch" in uri or "youtu.be/" in uri):
+			return None
+		status = await YTMostReplayedAPI.get_analysis_status([uri])
+		if not isinstance(status, dict):
+			return None
+		items = status.get("items")
+		if isinstance(items, list) and items and isinstance(items[0], dict):
+			analyzed = items[0].get("analyzed")
+			if isinstance(analyzed, bool):
+				return analyzed
+		return None
+
+	async def _resolved_youtube_urls(self) -> list[str]:
+		"""出題対象の YouTube URL を並列解決する (解析対象外の曲は除く)"""
+		tracks = [track for track in self.q_tracks or [] if track.uri is not None]
+		if not tracks:
+			return []
+		resolved = await asyncio.gather(*(resolve_youtube_url(track) for track in tracks), return_exceptions=True)
+		return [url for url in resolved if isinstance(url, str) and ("youtube.com/watch" in url or "youtu.be/" in url)]
+
+	async def _analysis_progress_line(self) -> tuple[str, bool]:
+		"""出題対象のサビ解析状況を注釈行と完了フラグで返す (取得できなければ空行・False)"""
+		urls = await self._resolved_youtube_urls()
+		if not urls:
+			return "", False
+		status = await YTMostReplayedAPI.get_analysis_status(urls)
+		if not isinstance(status, dict):
+			return "", False
+		analyzed = status.get("analyzed")
+		total = status.get("total")
+		if not isinstance(analyzed, int) or not isinstance(total, int) or total <= 0:
+			return "", False
+		if analyzed >= total:
+			return "> ✅ " + t("msg.q.init.analysis_complete", analyzed, total) + "\n", True
+		return "> ⏳ " + t("msg.q.init.analysis_progress", analyzed, total) + "\n", False
+
+	async def _poll_analysis_progress(self, state: dict[str, str], edit: Callable[[], Awaitable[None]]) -> None:
+		"""サビ解析の進捗を開始メッセージへ表示する (解析完了 or クイズ終了まで)"""
+		while self.playing:
+			await asyncio.sleep(self.ANALYSIS_POLL_INTERVAL_SECONDS)
+			if not self.playing:
+				return
+			done = False
+			try:
+				line, done = await self._analysis_progress_line()
+				if line:
+					state["analysis"] = line
+					await edit()
+			except discord.errors.NotFound:
+				return
+			except Exception:
+				logger.debug("サビ解析の進捗表示更新に失敗しました", exc_info=True)
+			if done:
+				return
+
 	def status_snapshot(self) -> dict:
 		"""ダッシュボード表示用のセッション状態を返す"""
 		return {
@@ -918,6 +984,12 @@ class QuizSession:
 			# ラウドネス解析の非同期先読み (問題1再生中に 2 問目以降の解析を完了させる)
 			normalizer.start_prefetch(self.q_tracks)
 
+			# サビ解析の先読み (準備完了待ちの進捗表示のため、バックエンドへ解析を依頼する)
+			YTMostReplayedAPI.start_analysis_prefetch(await self._resolved_youtube_urls())
+
+			# 出題対象のサビ解析状況 (取得できなければ行を出さない)
+			analysis_line, _ = await self._analysis_progress_line()
+
 			logger.debug(f"クイズ開始: {self.guild_id}/{self.channel_id}")
 
 			logger.debug("Tracks Plugin Info")
@@ -937,7 +1009,7 @@ class QuizSession:
 			# プレイヤー一覧の表示上限 (残りの記述と準備完了の案内が埋め込みの上限に収まるようにする)
 			player_budget = (
 				EMBED_DESCRIPTION_MAX
-				- len(t("msg.q.init.description", playlist_title, q_count, ""))
+				- len(t("msg.q.init.description", playlist_title, q_count, analysis_line, ""))
 				- len("\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}")))
 				- MARGIN
 			)
@@ -946,9 +1018,10 @@ class QuizSession:
 			player_list_text = await self._player_list_text(player_budget)
 
 			# 埋め込みメッセージを生成
-			description = t("msg.q.init.description", playlist_title, q_count, player_list_text)
+			description = t("msg.q.init.description", playlist_title, q_count, analysis_line, player_list_text)
 			# 準備完了の案内行を追記 (ループ内の毎問更新では元の description に戻る)
-			description += "\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}"))
+			ready_hint = "\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}"))
+			description += ready_hint
 			start_msg_embed = EmbedsTemplates.info(
 				title=t("msg.q.init.title"),
 				description=description,
@@ -961,6 +1034,26 @@ class QuizSession:
 				self.playing = False
 				self.reset()
 				return False
+
+			# 開始メッセージの表示状態 (サビ解析の注釈行 / ラウドネス解析の進捗行 / プレイヤー一覧)
+			ui_state = {"analysis": analysis_line, "lufs": "", "players": player_list_text}
+			edit_lock = asyncio.Lock()
+
+			def _render() -> str:
+				desc = t("msg.q.init.description", playlist_title, q_count, ui_state["analysis"], ui_state["players"]) + ready_hint
+				if ui_state["lufs"]:
+					desc += "\n\n" + ui_state["lufs"]
+				return desc
+
+			async def _edit() -> None:
+				async with edit_lock:
+					start_msg.embeds[0].description = _render()
+					await start_msg.edit(embed=start_msg.embeds[0])
+
+			# クイズ終了 (self.playing = False) か解析完了まで、サビ解析の進捗を表示し続ける
+			poll_task = asyncio.create_task(self._poll_analysis_progress(ui_state, _edit))
+			_poll_tasks.add(poll_task)
+			poll_task.add_done_callback(_poll_tasks.discard)
 
 			# 準備完了待ち (条件成立またはタイムアウトまで)
 			self.READY.clear()
@@ -994,12 +1087,14 @@ class QuizSession:
 
 			# 準備完了成立後は start_msg から準備完了ボタンを外す
 			try:
-				await start_msg.edit(view=None)
+				async with edit_lock:
+					start_msg.embeds[0].description = _render()
+					await start_msg.edit(embed=start_msg.embeds[0], view=None)
 			except discord.errors.NotFound:
 				pass
 
 			# 全曲のラウドネス解析完了を待つ (間に合わなかった曲は原音で再生され、後からバックグラウンドで補正される)
-			await self._wait_lufs_analysis(start_msg)
+			await self._wait_lufs_analysis(ui_state, _edit)
 
 			for i, q in enumerate(self.q_tracks, 1):
 				if not self.playing:
@@ -1018,10 +1113,8 @@ class QuizSession:
 
 				# プレイヤー一覧テキストを更新する
 				logger.debug("- プレイヤー一覧更新")
-				start_msg.embeds[0].description = t(
-					"msg.q.init.description", playlist_title, q_count, await self._player_list_text(player_budget)
-				)
-				await start_msg.edit(embed=start_msg.embeds[0])
+				ui_state["players"] = await self._player_list_text(player_budget)
+				await _edit()
 
 				self.NEXT.clear()
 				self.expect_user_next = False

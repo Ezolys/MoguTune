@@ -55,7 +55,7 @@ start.bat
 - **リーダーボード**: `mogutune/leaderboard.py` がストレージのリーダーボード (`_id = "{guild_id}:{user_id}"`) へクイズ終了時に正解数・参加問題数 (プレイヤーごとの在籍問題数)・参加クイズ数を加算し、`/leaderboard` コマンド (`general.py`) がギルド単位の上位 N 件を、`/stats` コマンドが実行者自身の順位・統計 (ephemeral) を表示する
 - **プリセット更新**: `on_ready` で1時間おきに `update_presets` タスクが起動し、Cog `QuizCommands.load_presets()` がストレージからプリセットを再読込する
 - **効果音 (SFX)**: `mogutune/sfx.py` の `SFX` Enum が `SFX_QUIZ_{CORRECT,INCORRECT,Q,A,ERROR}` 環境変数からパスを読み込み。URL または Lavalink内の絶対パス（`/opt/Lavalink/sfx/` 配下のみ許可、`session.py::resolve_sfx_track` で検査。Lavalink v4 の local ソースは生の絶対パスを identifier に要求するため、`source=None` を明示して `search_track` に素通しする）を指定し、未設定・解決不可の SFX はスキップされる
-- **サビ検出**: `mogutune/chorus.py` の `YTMostReplayedAPI` が `BACKEND_API_URL` / `BACKEND_API_SECRET` の外部 API からサビ再生位置 (ミリ秒) を取得
+- **サビ検出**: `mogutune/chorus.py` の `YTMostReplayedAPI` が `BACKEND_API_URL` / `BACKEND_API_SECRET` の外部 API からサビ再生位置 (ミリ秒) を取得。`get_analysis_status()` でサビ解析の完了状況を取得し、クイズ開始メッセージの解析状況表示と、正解・タイムアップ・スキップのフッター表示に使う。Spotify 起源曲は `track_adapter.resolve_youtube_url()` の成功キャッシュ（同時解決を共有）で YouTube URL に解決してから問い合わせる
 - **ラウドネス**: `mogutune/normalizer.py` が `BACKEND_API_URL` (YTMRAPI の `/lufs`) から LUFS を取得し再生音量を補正。LavaDSPX ピークリミッターも同モジュールで適用。クイズ開始時は準備完了後に全曲の解析完了を待つ (`NORMALIZE_PREFETCH_TIMEOUT_S`、進捗表示は同モジュールの `PROGRESS` 定数で無効化)。解析タスクは in-flight 共有され、2 秒タイムアウト後もバックグラウンドで継続し完了時に LRU → ストレージの `loudness_cache` に保存。Spotify 起源曲は `track_adapter.resolve_youtube_url()` で解決した YouTube URL を解析に使用
 - **死活監視**: `mogutune/kumasan.py` の `KumaSan` が Uptime Kuma へ heartbeat を送信。`UPTIME_KUMA_PUSH_URL` 未設定ならスキップ。`on_ready` 時と1分ごとの `send_heartbeat` ループ、Lavalink 接続失敗時にも ping 送信
 - **共通モジュール**:

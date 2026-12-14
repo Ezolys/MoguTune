@@ -462,6 +462,7 @@ class QuizAnswerSelectView(discord.ui.View):
 		# 正解
 		else:
 			_track = result
+			analysis = await self.session.analysis_flag(_track)
 			_title = self.session.format_track_title(_track, with_author=True)
 			_embed = self.session.set_track_artwork(
 				EmbedsTemplates.success(
@@ -471,7 +472,7 @@ class QuizAnswerSelectView(discord.ui.View):
 				),
 				_track,
 			)
-			_embed = self.session.set_footer_track_info(_embed, _track)
+			_embed = self.session.set_footer_track_info(_embed, _track, analysis)
 
 			# q_msg に正解 embed を表示し、次の問題へボタンを別メッセージで送信する
 			# リプレイ終了は次ボタン待ちにする (自然終了での自動進行を防ぐ。早押しを検知できるよう先に立てる)
@@ -687,6 +688,7 @@ class QuizAnswerButtonView(discord.ui.View):
 
 		# トラックを取得
 		_track = pl_current
+		analysis = await self.session.analysis_flag(_track)
 		_title = self.session.format_track_title(_track, with_author=True)
 		_embed = self.session.set_track_artwork(
 			EmbedsTemplates.info(
@@ -696,7 +698,7 @@ class QuizAnswerButtonView(discord.ui.View):
 			),
 			_track,
 		)
-		_embed = self.session.set_footer_track_info(_embed, _track)
+		_embed = self.session.set_footer_track_info(_embed, _track, analysis)
 
 		# 通知メッセージを送信する
 		await interaction.response.defer()
