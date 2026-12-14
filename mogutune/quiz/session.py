@@ -4,7 +4,7 @@ import logging
 import posixpath
 import random
 import traceback
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from os import getenv
 
@@ -42,6 +42,9 @@ from mogutune.track_adapter import TrackCollection, resolve_youtube_url, to_core
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
+
+# 開始メッセージの進捗ポーリングタスクの参照保持 (GC による中断を防ぐ)
+_poll_tasks: set[asyncio.Task[None]] = set()
 
 # SFX に許可する Lavalink 内ディレクトリ (local ソースで identifier 解決する)
 SFX_LOCAL_DIR = "/opt/Lavalink/sfx/"
@@ -295,17 +298,15 @@ class QuizSession:
 		"""トラックのラウドネス補正後の再生音量を返す (補正できない場合は元の音量)"""
 		return await normalizer.resolve_volume(track, self.PL_VOLUME)
 
-	async def _wait_lufs_analysis(self, start_msg: discord.Message) -> None:
-		"""全曲のラウドネス解析完了を待つ (進捗を準備完了メッセージの埋め込みに表示する)"""
+	async def _wait_lufs_analysis(self, state: dict[str, str], edit: Callable[[], Awaitable[None]]) -> None:
+		"""全曲のラウドネス解析完了を待つ (進捗を開始メッセージの末尾に表示する)"""
 		if not (normalizer.ENABLED and normalizer.API_URL) or not self.q_tracks:
 			return
-		base_desc = start_msg.embeds[0].description
 
 		async def _progress(done: int, total: int) -> None:
+			state["lufs"] = f"⏳ {t('msg.q.init.lufs_progress', done, total)}"
 			try:
-				embed = start_msg.embeds[0]
-				embed.description = f"{base_desc}\n\n⏳ {t('msg.q.init.lufs_progress', done, total)}"
-				await start_msg.edit(embed=embed)
+				await edit()
 			except discord.errors.NotFound:
 				pass
 			except Exception:
@@ -314,10 +315,9 @@ class QuizSession:
 		try:
 			await normalizer.prefetch(self.q_tracks, progress=_progress if normalizer.PROGRESS else None)
 		finally:
+			state["lufs"] = ""
 			try:
-				embed = start_msg.embeds[0]
-				embed.description = base_desc
-				await start_msg.edit(embed=embed)
+				await edit()
 			except Exception:
 				logger.debug("ラウドネス解析の進捗表示の復元に失敗しました", exc_info=True)
 
@@ -833,23 +833,18 @@ class QuizSession:
 			return "> ✅ " + t("msg.q.init.analysis_complete", analyzed, total) + "\n", True
 		return "> ⏳ " + t("msg.q.init.analysis_progress", analyzed, total) + "\n", False
 
-	async def _poll_analysis_progress(
-		self,
-		start_msg: discord.Message,
-		render: Callable[[str], str],
-		latest: dict[str, str],
-	) -> None:
-		"""準備完了待ちの間、サビ解析の進捗を開始メッセージへ表示する (完了 or キャンセルまで)"""
-		while True:
+	async def _poll_analysis_progress(self, state: dict[str, str], edit: Callable[[], Awaitable[None]]) -> None:
+		"""サビ解析の進捗を開始メッセージへ表示する (解析完了 or クイズ終了まで)"""
+		while self.playing:
 			await asyncio.sleep(self.ANALYSIS_POLL_INTERVAL_SECONDS)
+			if not self.playing:
+				return
 			done = False
 			try:
 				line, done = await self._analysis_progress_line()
 				if line:
-					latest["line"] = line
-					embed = start_msg.embeds[0]
-					embed.description = render(line)
-					await start_msg.edit(embed=embed)
+					state["analysis"] = line
+					await edit()
 			except discord.errors.NotFound:
 				return
 			except Exception:
@@ -1040,15 +1035,25 @@ class QuizSession:
 				self.reset()
 				return False
 
-			# 準備完了待ちの間、サビ解析の進捗を開始メッセージへ表示する (準備完了・タイムアウト・解析完了で停止)
-			latest_analysis = {"line": analysis_line}
-			analysis_poll = asyncio.create_task(
-				self._poll_analysis_progress(
-					start_msg,
-					lambda line: t("msg.q.init.description", playlist_title, q_count, line, player_list_text) + ready_hint,
-					latest_analysis,
-				)
-			)
+			# 開始メッセージの表示状態 (サビ解析の注釈行 / ラウドネス解析の進捗行 / プレイヤー一覧)
+			ui_state = {"analysis": analysis_line, "lufs": "", "players": player_list_text}
+			edit_lock = asyncio.Lock()
+
+			def _render() -> str:
+				desc = t("msg.q.init.description", playlist_title, q_count, ui_state["analysis"], ui_state["players"]) + ready_hint
+				if ui_state["lufs"]:
+					desc += "\n\n" + ui_state["lufs"]
+				return desc
+
+			async def _edit() -> None:
+				async with edit_lock:
+					start_msg.embeds[0].description = _render()
+					await start_msg.edit(embed=start_msg.embeds[0])
+
+			# クイズ終了 (self.playing = False) か解析完了まで、サビ解析の進捗を表示し続ける
+			poll_task = asyncio.create_task(self._poll_analysis_progress(ui_state, _edit))
+			_poll_tasks.add(poll_task)
+			poll_task.add_done_callback(_poll_tasks.discard)
 
 			# 準備完了待ち (条件成立またはタイムアウトまで)
 			self.READY.clear()
@@ -1071,15 +1076,6 @@ class QuizSession:
 				self.playing = False
 				self.reset()
 				return False
-			finally:
-				analysis_poll.cancel()
-				try:
-					await analysis_poll
-				except asyncio.CancelledError:
-					pass
-				except Exception:
-					logger.debug("サビ解析の進捗表示タスクが失敗しました", exc_info=True)
-				analysis_line = latest_analysis["line"]
 			if not self.playing:
 				try:
 					await start_msg.delete()
@@ -1089,17 +1085,16 @@ class QuizSession:
 					logger.exception("準備完了メッセージの削除に失敗しました")
 				return False  # 待機中に end() された場合 (全員退出など)
 
-			# 準備完了成立後は start_msg から準備完了ボタンを外す (最終的な解析状況も反映する)
+			# 準備完了成立後は start_msg から準備完了ボタンを外す
 			try:
-				start_msg.embeds[0].description = (
-					t("msg.q.init.description", playlist_title, q_count, analysis_line, player_list_text) + ready_hint
-				)
-				await start_msg.edit(embed=start_msg.embeds[0], view=None)
+				async with edit_lock:
+					start_msg.embeds[0].description = _render()
+					await start_msg.edit(embed=start_msg.embeds[0], view=None)
 			except discord.errors.NotFound:
 				pass
 
 			# 全曲のラウドネス解析完了を待つ (間に合わなかった曲は原音で再生され、後からバックグラウンドで補正される)
-			await self._wait_lufs_analysis(start_msg)
+			await self._wait_lufs_analysis(ui_state, _edit)
 
 			for i, q in enumerate(self.q_tracks, 1):
 				if not self.playing:
@@ -1118,10 +1113,8 @@ class QuizSession:
 
 				# プレイヤー一覧テキストを更新する
 				logger.debug("- プレイヤー一覧更新")
-				start_msg.embeds[0].description = t(
-					"msg.q.init.description", playlist_title, q_count, analysis_line, await self._player_list_text(player_budget)
-				)
-				await start_msg.edit(embed=start_msg.embeds[0])
+				ui_state["players"] = await self._player_list_text(player_budget)
+				await _edit()
 
 				self.NEXT.clear()
 				self.expect_user_next = False
