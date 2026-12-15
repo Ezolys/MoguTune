@@ -25,7 +25,7 @@ class YTMostReplayedAPI:
 				cls._API_URL + "chorus",
 				params={"url": youtube_url},
 				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
-				timeout=30,
+				timeout=3,
 			)
 			if res.status_code == 200:
 				d = res.json()
@@ -56,7 +56,7 @@ class YTMostReplayedAPI:
 				cls._API_URL + "analysis/status",
 				json={"urls": urls},
 				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
-				timeout=5,
+				timeout=2,
 			)
 			if res.status_code == 200:
 				d = res.json()
