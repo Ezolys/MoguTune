@@ -49,6 +49,10 @@ _poll_tasks: set[asyncio.Task[None]] = set()
 # SFX に許可する Lavalink 内ディレクトリ (local ソースで identifier 解決する)
 SFX_LOCAL_DIR = "/opt/Lavalink/sfx/"
 
+# SFX の解決結果キャッシュ (query -> SonoPlayable)。毎回の Lavalink 検索を省く
+_SFX_RESOLVE_CACHE_MAX = 64
+_sfx_resolve_cache: dict[str, SonoPlayable] = {}
+
 
 def ready_threshold_met(votes: int, players: int, threshold: str) -> bool:
 	"""準備完了条件を満たしたかを返す (過半数は厳密に votes > players * 0.5)"""
@@ -749,6 +753,10 @@ class QuizSession:
 		except Exception:
 			logger.error("SFXの再生に失敗しました。")
 			logger.error(traceback.format_exc())
+			# キャッシュしたトラックが無効になった可能性があるため捨てて次回再解決する
+			cache_key = sfx_query if isinstance(sfx_query, str) else sfx_query.value
+			if cache_key is not None:
+				_sfx_resolve_cache.pop(cache_key, None)
 			# エラーが発生した場合は元の楽曲の再生を再開する
 			# (解答確定後は answer() が restore_track_after_sfx=False にしているため復帰しない)
 			if self.restore_track_after_sfx and self.original_track_before_sfx:
@@ -780,24 +788,36 @@ class QuizSession:
 		query: str | None = sfx_query if isinstance(sfx_query, str) else sfx_query.value
 		if query is None:
 			return None
+		is_http = query.startswith(("http://", "https://"))
 		# Lavalink内パスは SFX_LOCAL_DIR 配下のみ許可する (../ 排除。パスは Lavalink 側のものなので posix 固定)
-		if not query.startswith(("http://", "https://")):
-			if posixpath.normpath(query) != query or not query.startswith(SFX_LOCAL_DIR):
-				logger.warning("SFX再生中止 - 許可されていないパスです: %s", query)
-				return None
+		if not is_http and (posixpath.normpath(query) != query or not query.startswith(SFX_LOCAL_DIR)):
+			logger.warning("SFX再生中止 - 許可されていないパスです: %s", query)
+			return None
+
+		# 解決結果はキャッシュする (検索のたびに Lavalink へ問い合わせない)
+		cached = _sfx_resolve_cache.get(query)
+		if cached is not None:
+			return cached
+
+		if is_http:
+			sfx_result = unpack_search(await client.sl_client.search_track(query))
+		else:
 			# ローカルファイルは Lavalink v4 の local ソースで解決する (identifier = 生の絶対パス)。
 			# sonolink の source="local" は identifier に local: プレフィックスを付けてしまい、
 			# LavaPlayer 側で除去されずファイル不在扱いになる。また Client.search_track の
 			# デフォルト source は ytsearch のため、source=None を明示してパスを素通しする
 			sfx_result = unpack_search(await client.sl_client.search_track(query, source=None))
-		else:
-			sfx_result = unpack_search(await client.sl_client.search_track(query))
 		if isinstance(sfx_result, SonoPlayable):
-			return sfx_result
-		if isinstance(sfx_result, list) and sfx_result:
-			return sfx_result[0]
-		logger.warning("SFX再生中止 - トラックを解決できませんでした: %s", query)
-		return None
+			track = sfx_result
+		elif isinstance(sfx_result, list) and sfx_result:
+			track = sfx_result[0]
+		else:
+			logger.warning("SFX再生中止 - トラックを解決できませんでした: %s", query)
+			return None
+		_sfx_resolve_cache[query] = track
+		while len(_sfx_resolve_cache) > _SFX_RESOLVE_CACHE_MAX:
+			_sfx_resolve_cache.pop(next(iter(_sfx_resolve_cache)))
+		return track
 
 	async def resolve_youtube_track_uri(self, track: SonoPlayable) -> str | None:
 		"""トラックのYouTube URLを解決する (本体は track_adapter.resolve_youtube_url に移動)"""
