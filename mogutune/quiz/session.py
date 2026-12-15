@@ -1072,10 +1072,10 @@ class QuizSession:
 					analysis_icon = "✅"
 				elif analysis:
 					analysis_icon = "⏳"
-					analysis += "\n\n" + t("msg.q.init.analysis_note")
+					analysis += "\n\n> " + t("msg.q.init.analysis_note")
 				else:
 					analysis_icon = "⚠️"
-					analysis = t("msg.q.init.analysis_unavailable") + "\n\n" + t("msg.q.init.analysis_note")
+					analysis = t("msg.q.init.analysis_unavailable") + "\n\n> " + t("msg.q.init.analysis_note")
 				analysis_embed = EmbedsTemplates.info(
 					title=t("msg.q.init.analysis_title"),
 					description=analysis,
