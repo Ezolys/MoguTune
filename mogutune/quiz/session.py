@@ -716,6 +716,10 @@ class QuizSession:
 			if track is None:
 				return
 
+			# 解決待ちの間に解答が確定した場合は、リプレイ再生を上書きしないよう SFX を再生しない
+			if self.q_resolved and restore:
+				return
+
 			# 解答できない状態にする
 			self.can_answered = False
 
@@ -746,7 +750,8 @@ class QuizSession:
 			logger.error("SFXの再生に失敗しました。")
 			logger.error(traceback.format_exc())
 			# エラーが発生した場合は元の楽曲の再生を再開する
-			if restore and self.original_track_before_sfx:
+			# (解答確定後は answer() が restore_track_after_sfx=False にしているため復帰しない)
+			if self.restore_track_after_sfx and self.original_track_before_sfx:
 				try:
 					await self.pl.play(
 						self.original_track_before_sfx,
@@ -761,12 +766,13 @@ class QuizSession:
 					logger.error(traceback.format_exc())
 
 		finally:
+			restore_after_sfx = self.restore_track_after_sfx
 			self.is_playing_sfx = False
 			self.restore_track_after_sfx = True
 			self.sfx_track_playing = None
 			self.SFX_FINISHED.set()
-			# SFX再生前が解答できる状態だった場合は解答できる状態に戻す
-			if restore and before_can_answered:
+			# SFX再生前が解答できる状態だった場合は解答できる状態に戻す (解答確定後は戻さない)
+			if restore_after_sfx and before_can_answered:
 				self.can_answered = True
 
 	async def resolve_sfx_track(self, sfx_query: str | SFX) -> SonoPlayable | None:
@@ -1407,9 +1413,11 @@ class QuizSession:
 			)
 		)
 
-		# SFX (解答受付音) を先に再生する。SFX の終了処理 (sonolink の stop → 問題曲の復帰) が完了してから
-		# 選択肢メニューを出すことで、選択操作と player.current が None になる瞬間が重ならないようにする
-		await self.play_sfx(SFX.A)
+		# SFX (解答受付音) は背後で鳴らし、選択肢メニューは終了を待たずに出す
+		# (解答確定時は answer() が restore_track_after_sfx=False にするため、SFX終了時の復帰がリプレイ再生を上書きしない)
+		sfx_task = asyncio.create_task(self.play_sfx(SFX.A))
+		self._sfx_tasks.add(sfx_task)
+		sfx_task.add_done_callback(self._sfx_tasks.discard)
 
 		# SFX 再生中にクイズが終了した場合は選択肢を出さない
 		if not self.playing:
@@ -1494,6 +1502,8 @@ class QuizSession:
 	async def answer(self, user_id: int, answer: str) -> SonoPlayable | None:
 		"""解答する"""
 		logger.debug(f"解答判定: {user_id} - {answer}")
+		# 背後で SFX.A が鳴っている場合に備え、解答確定後は SFX終了時の問題曲復帰を無効化する
+		self.restore_track_after_sfx = False
 		if self.pl is None:
 			await DebugLogger.report_internal_error("Session.player is None")
 			return None

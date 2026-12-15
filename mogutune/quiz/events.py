@@ -117,9 +117,10 @@ async def on_sonolink_track_end(player: sonolink.Player, payload: TrackEndEvent)
 		and payload.track.identifier == session.sfx_track_playing.identifier
 	):
 		logger.debug(f"SFX再生終了イベント: {guild_id}")
-		# REPLACED の場合は無視する (original_track の有無に関わらず)
+		# REPLACED の場合は復帰せず、SFX 待ちのタスクだけ解放する
 		if payload.reason == sonolink.TrackEndReason.REPLACED:
-			logger.debug("- REPLACEDのため無視")
+			logger.debug("- REPLACEDのため復帰はスキップ")
+			session.SFX_FINISHED.set()
 			return
 		# 元の楽曲の再生を再開
 		if session.restore_track_after_sfx and session.original_track_before_sfx:

@@ -685,6 +685,8 @@ class QuizAnswerButtonView(discord.ui.View):
 		# 解答ができない状態にする
 		self.session.can_answered = False
 		self.session.q_resolved = True
+		# 背後で SFX.A が鳴っている場合に備え、SFX終了時の問題曲復帰を無効化する
+		self.session.restore_track_after_sfx = False
 		# 問題ごとの結果に「正解者なし」を記録する (正解済みの場合は上書きしない)
 		self.session.q_results.setdefault(self.session.current_q_number, None)
 
