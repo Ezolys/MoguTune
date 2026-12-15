@@ -168,6 +168,10 @@ class QuizSession:
 	"""リプレイ終了後の自動進行タスク"""
 	q_writer: QuizMessageWriter | None = field(default=None, repr=False, compare=False)
 	"""q_msg の表示を直列に更新するライター"""
+	_footer_tasks: set[asyncio.Task] = field(default_factory=set, repr=False, compare=False)
+	"""サビ解析状況フッターの後追い更新タスクの参照保持 (GC による中断を防ぐ)"""
+	_sfx_tasks: set[asyncio.Task] = field(default_factory=set, repr=False, compare=False)
+	"""背後で再生する SFX の参照保持"""
 
 	READY: asyncio.Event = field(default_factory=asyncio.Event)
 	"""準備完了待ちイベント"""
@@ -566,7 +570,6 @@ class QuizSession:
 		self.q_results.setdefault(self.current_q_number, None)
 		self.q_wait_seconds = 4
 
-		analysis = await self.analysis_flag(track)
 		_title = self.format_track_title(track, with_author=True)
 		_embed = self.set_track_artwork(
 			EmbedsTemplates.info(
@@ -576,10 +579,12 @@ class QuizSession:
 			),
 			track,
 		)
-		_embed = self.set_footer_track_info(_embed, track, analysis)
+		_embed = self.set_footer_track_info(_embed, track)
 
 		# 結果表示と次の問題へボタンを送信する (早期に押された場合はリプレイをスキップする)
 		await self.announce_result_with_next(_embed)
+		# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
+		self.schedule_analysis_footer(_embed, track)
 
 		# ボタンが既に押されて進行要求済み (NEXT 設定済み) の場合はリプレイを再生しない
 		if self.NEXT.is_set():
@@ -808,6 +813,23 @@ class QuizSession:
 			if isinstance(analyzed, bool):
 				return analyzed
 		return None
+
+	def schedule_analysis_footer(self, embed: discord.Embed, track: SonoPlayable | None) -> None:
+		"""サビ解析状況をフッターへ後追いで追記する (embed の先行表示を待たせない)"""
+		q_number = self.current_q_number
+
+		async def _append() -> None:
+			try:
+				analysis = await self.analysis_flag(track)
+				if analysis is None or self.current_q_number != q_number or not self.playing:
+					return
+				self._set_q_msg_state(self.set_footer_track_info(embed.copy(), track, analysis), view=None)
+			except Exception:
+				logger.debug("解析状況フッターの後追い更新に失敗しました", exc_info=True)
+
+		task = asyncio.create_task(_append())
+		self._footer_tasks.add(task)
+		task.add_done_callback(self._footer_tasks.discard)
 
 	async def _resolved_youtube_urls(self) -> list[str]:
 		"""出題対象の YouTube URL を並列解決する (解析対象外の曲は除く)"""

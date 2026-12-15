@@ -399,6 +399,19 @@ class QuizAnswerSelectView(discord.ui.View):
 		self.answer_select.callback = self.answer_select_callback
 		self.add_item(self.answer_select)
 
+	async def _prepare_replay(self, track: SonoPlayable) -> tuple[int, int]:
+		"""正解後リプレイの再生位置 (ミリ秒) と音量を取得する"""
+		_uri = await self.session.resolve_youtube_track_uri(track)
+		if _uri is None:
+			_uri = track.uri
+		position = 0
+		if _uri is not None and ("youtube.com" in _uri or "youtu.be" in _uri):
+			_chorus = await YTMostReplayedAPI.get_chorus_info(_uri)
+			if _chorus is not None:
+				position = _chorus
+		volume = await self.session.music_volume_for(track)
+		return position, volume
+
 	# 解答選択肢
 	async def answer_select_callback(self, interaction: discord.Interaction) -> None:
 		logger.debug(f"解答選択肢クリック: {self.session_id}")
@@ -458,11 +471,10 @@ class QuizAnswerSelectView(discord.ui.View):
 			)
 			# SFX
 			await self.session.play_sfx(SFX.INCORRECT)
-			await asyncio.sleep(1)
+			await asyncio.sleep(0.5)
 		# 正解
 		else:
 			_track = result
-			analysis = await self.session.analysis_flag(_track)
 			_title = self.session.format_track_title(_track, with_author=True)
 			_embed = self.session.set_track_artwork(
 				EmbedsTemplates.success(
@@ -472,39 +484,35 @@ class QuizAnswerSelectView(discord.ui.View):
 				),
 				_track,
 			)
-			_embed = self.session.set_footer_track_info(_embed, _track, analysis)
+			_embed = self.session.set_footer_track_info(_embed, _track)
 
 			# q_msg に正解 embed を表示し、次の問題へボタンを別メッセージで送信する
 			# リプレイ終了は次ボタン待ちにする (自然終了での自動進行を防ぐ。早押しを検知できるよう先に立てる)
 			await self.session.announce_result_with_next(_embed)
+			# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
+			self.session.schedule_analysis_footer(_embed, _track)
 			# 既に次へ進む要求がある場合は SFX とリプレイをスキップする
 			if self.session.NEXT.is_set():
 				logger.debug("- 次へ進む要求済みのため SFX とリプレイをスキップ")
 				return
+			# 答えの楽曲の再生位置と音量は SFX の再生と並行して先に取得しておく
+			replay_task = asyncio.create_task(self._prepare_replay(_track))
 			# SFX
 			await self.session.play_sfx(SFX.CORRECT, restore=False)  # restore を False にして解答できないままにする
-			await asyncio.sleep(1)
+			await asyncio.sleep(0.5)
 
 			# 答えの楽曲を再生する (終了時間を None にして最後まで再生する)
-			# ソースが YouTube の場合は YTMostReplayedAPI からリプレイ回数が最も多い部分を取得してそこから再生する
-			# if self.session.pl.current is not None and self.session.pl.current.uri is not None:
 			logger.debug("- 正解後再生開始")
 			# ボタンが既に押されて進行要求済み (NEXT 設定済み) の場合はリプレイを再生しない
 			if self.session.NEXT.is_set():
 				logger.debug("- 次へ進む要求済みのためリプレイをスキップ")
+				replay_task.cancel()
 				return
 			try:
-				_position = 0
-				_uri = await self.session.resolve_youtube_track_uri(_track)
-				if _uri is None:
-					_uri = _track.uri
-				if _uri is not None and ("youtube.com" in _uri or "youtu.be" in _uri):
-					_position = await YTMostReplayedAPI.get_chorus_info(_uri)
-					logger.info("Play Position: %s", _position)
-					if _position is None:
-						_position = 0
+				_position, _volume = await replay_task
+				logger.info("Play Position: %s", _position)
 				logger.debug("Resuming track: %s at %s", _track.uri, _position)
-				await self.session.pl.play(_track, start=_position, volume=await self.session.music_volume_for(_track), paused=False)
+				await self.session.pl.play(_track, start=_position, volume=_volume, paused=False)
 			except Exception:
 				logger.exception("正解後の楽曲再生に失敗しました")
 				self.session.NEXT.set()
@@ -688,7 +696,6 @@ class QuizAnswerButtonView(discord.ui.View):
 
 		# トラックを取得
 		_track = pl_current
-		analysis = await self.session.analysis_flag(_track)
 		_title = self.session.format_track_title(_track, with_author=True)
 		_embed = self.session.set_track_artwork(
 			EmbedsTemplates.info(
@@ -698,12 +705,14 @@ class QuizAnswerButtonView(discord.ui.View):
 			),
 			_track,
 		)
-		_embed = self.session.set_footer_track_info(_embed, _track, analysis)
+		_embed = self.session.set_footer_track_info(_embed, _track)
 
 		# 通知メッセージを送信する
 		await interaction.response.defer()
 		# リプレイ終了は次ボタン待ちにする (自然終了での自動進行を防ぐ。早押しを検知できるよう先に立てる)
 		await self.session.announce_result_with_next(_embed)
+		# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
+		self.session.schedule_analysis_footer(_embed, _track)
 
 		# 答えの楽曲を再生する
 		# ソースが YouTube の場合は YTMostReplayedAPI からリプレイ回数が最も多い部分を取得してそこから再生する
