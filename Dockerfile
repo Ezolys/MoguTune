@@ -7,6 +7,8 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends libjemalloc2 \
 	&& rm -rf /var/lib/apt/lists/*
 ENV LD_PRELOAD=libjemalloc.so.2
+# pymalloc を無効化し Python オブジェクトの確保も jemalloc に通す
+ENV PYTHONMALLOC=malloc
 
 COPY ./requirements.txt /code/requirements.txt
 COPY core/ /code/core/
