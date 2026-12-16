@@ -302,7 +302,7 @@ class QuizReadyButtonView(discord.ui.View):
 		self.session.start_after_analysis = not self.session.start_after_analysis
 		self.after_analysis_button.label = self._after_analysis_label(waiting=self.session.start_after_analysis)
 		self.after_analysis_button.style = (
-			discord.ButtonStyle.green if self.session.start_after_analysis else discord.ButtonStyle.secondary
+			discord.ButtonStyle.primary if self.session.start_after_analysis else discord.ButtonStyle.secondary
 		)
 
 		try:
