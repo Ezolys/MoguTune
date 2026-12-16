@@ -185,9 +185,23 @@ class QuizReadyButtonView(discord.ui.View):
 		self.ready_button.callback = self.ready_button_callback
 		self.add_item(self.ready_button)
 
+		# サビ解析終了後に開始ボタン (押すと解析完了まで開始を待つ)
+		self.after_analysis_button = discord.ui.Button(
+			style=discord.ButtonStyle.secondary,
+			label=self._after_analysis_label(waiting=self.session.start_after_analysis),
+			emoji="⏳",
+		)
+		self.after_analysis_button.callback = self.after_analysis_button_callback
+		self.add_item(self.after_analysis_button)
+
 	def _label(self, votes: int, players: int) -> str:
 		"""準備完了ボタンのラベルを生成する"""
 		return t("view.q.ready_button.label") + f" ({votes}/{players})"
+
+	def _after_analysis_label(self, *, waiting: bool) -> str:
+		"""サビ解析終了後に開始ボタンのラベルを生成する"""
+		key = "view.q.ready_button.label.after_analysis_waiting" if waiting else "view.q.ready_button.label.after_analysis"
+		return t(key)
 
 	# 準備完了ボタン
 	async def ready_button_callback(self, interaction: discord.Interaction) -> None:
@@ -243,6 +257,53 @@ class QuizReadyButtonView(discord.ui.View):
 				pass
 			self.session.READY.set()
 			return
+
+		try:
+			await interaction.response.edit_message(view=self)
+		except discord.errors.NotFound:
+			pass
+
+	# サビ解析終了後に開始ボタン
+	async def after_analysis_button_callback(self, interaction: discord.Interaction) -> None:
+		logger.debug("サビ解析終了後に開始ボタンクリック: %s", self.session_id)
+
+		if interaction.user is None:
+			await interaction.respond(
+				embed=EmbedsTemplates.internal_error(
+					error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+				),
+				ephemeral=True,
+				delete_after=3,
+			)
+			return
+
+		# セッションを取得し直す
+		self.session = quiz_session_manager.get_session(self.session_id)
+
+		# セッションが存在するかチェック
+		if self.session is None:
+			await interaction.response.send_message(
+				embed=EmbedsTemplates.error(description=t("view.q.ready_button.session_not_found")),
+				ephemeral=True,
+				delete_after=3,
+			)
+			return
+
+		# クイズに参加していないユーザーがクリックした場合はエラーメッセージを返す
+		if not self.session.roster.is_joined(interaction.user.id):
+			await interaction.response.send_message(
+				embed=EmbedsTemplates.error(description=t("view.q.ready_button.not_joined")),
+				ephemeral=True,
+				delete_after=3,
+			)
+			return
+
+		# サビ解析完了まで開始を待つかどうかを切り替える
+		self.session.start_after_analysis = not self.session.start_after_analysis
+		self.after_analysis_button.label = self._after_analysis_label(waiting=self.session.start_after_analysis)
+		self.after_analysis_button.style = (
+			discord.ButtonStyle.green if self.session.start_after_analysis else discord.ButtonStyle.secondary
+		)
 
 		try:
 			await interaction.response.edit_message(view=self)

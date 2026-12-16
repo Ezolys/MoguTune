@@ -140,6 +140,8 @@ class QuizSession:
 	ANSWERED: asyncio.Event = field(default_factory=asyncio.Event)
 	SFX_FINISHED: asyncio.Event = field(default_factory=asyncio.Event)
 	"""SFX再生完了イベント"""
+	ANALYSIS_DONE: asyncio.Event = field(default_factory=asyncio.Event)
+	"""サビ解析の完了/失敗確定イベント"""
 
 	is_playing_sfx: bool = False
 	"""SFXを再生しているかどうか"""
@@ -187,6 +189,10 @@ class QuizSession:
 	"""サビ解析状況取得のタイムアウト (秒)"""
 	ANALYSIS_STATUS_FAILED_THRESHOLD: int = 2
 	"""サビ解析状況の取得失敗を「取得できませんでした」と確定するまでの連続失敗回数"""
+	analysis_state: str = "unknown"
+	"""サビ解析の状態 (unknown / fetching / progress / complete / failed)"""
+	start_after_analysis: bool = False
+	"""準備完了後もサビ解析の完了を待ってから開始するかどうか"""
 	ready_votes: set[int] = field(default_factory=set)
 	"""準備完了を宣言したユーザーID"""
 	ready_threshold: str = "majority"
@@ -651,6 +657,9 @@ class QuizSession:
 		self.vote_progression = None
 		self.q_results = {}
 		self.participant_questions = {}
+		self.analysis_state = "unknown"
+		self.ANALYSIS_DONE.clear()
+		self.start_after_analysis = False
 
 	def cancel_next_fallback(self) -> None:
 		"""リプレイ終了後の自動進行タスクをキャンセルする"""
@@ -869,6 +878,10 @@ class QuizSession:
 		resolved = await asyncio.gather(*(resolve_youtube_url(track) for track in tracks), return_exceptions=True)
 		return [url for url in resolved if isinstance(url, str) and ("youtube.com/watch" in url or "youtu.be/" in url)]
 
+	def _analysis_in_progress(self) -> bool:
+		"""サビ解析が進行中かどうか (状況未取得も進行中として扱う)"""
+		return self.analysis_state in ("unknown", "fetching", "progress")
+
 	async def _analysis_progress_line(self) -> tuple[str | None, bool]:
 		"""出題対象のサビ解析状況を (進捗行, 完了フラグ) で返す (取得できなければ None, False)"""
 		urls = await self._resolved_youtube_urls()
@@ -895,14 +908,19 @@ class QuizSession:
 			try:
 				line, done = await self._analysis_progress_line()
 				if line is not None:
+					self.analysis_state = "complete" if done else "progress"
 					state["analysis"] = line
 					state["analysis_done"] = done
 					state["analysis_failures"] = 0
+					if done:
+						self.ANALYSIS_DONE.set()
 					await edit()
 				else:
 					state["analysis_failures"] = int(state["analysis_failures"]) + 1
 					# 未取得のまま失敗が続いた場合のみ「取得できませんでした」へ切り替える
 					if not state["analysis"] and int(state["analysis_failures"]) == self.ANALYSIS_STATUS_FAILED_THRESHOLD:
+						self.analysis_state = "failed"
+						self.ANALYSIS_DONE.set()
 						await edit()
 			except discord.errors.NotFound:
 				return
@@ -942,6 +960,8 @@ class QuizSession:
 		self.READY.set()
 		# SFX 再生待ちで停止している場合も解除する (イベント喪失時の救済)
 		self.SFX_FINISHED.set()
+		# サビ解析の完了待ちで停止している場合も解除する
+		self.ANALYSIS_DONE.set()
 
 	async def play(self, tracks: TrackCollection, q_count: int, owner_id: int, query: str) -> bool | str:  # noqa: C901, PLR0911, PLR0912, PLR0915
 		"""クイズを開始する"""
@@ -1045,6 +1065,12 @@ class QuizSession:
 
 			# 出題対象のサビ解析状況 (取得できなければ None。先読みの /chorus と競合させないよう先に取得する)
 			analysis_line, analysis_done = await self._analysis_progress_line()
+			if analysis_done:
+				self.analysis_state = "complete"
+			elif analysis_line is not None:
+				self.analysis_state = "progress"
+			else:
+				self.analysis_state = "fetching"
 
 			# サビ解析の先読み (準備完了待ちの進捗表示のため、バックエンドへ解析を依頼する)
 			YTMostReplayedAPI.start_analysis_prefetch(await self._resolved_youtube_urls())
@@ -1133,27 +1159,34 @@ class QuizSession:
 			_poll_tasks.add(poll_task)
 			poll_task.add_done_callback(_poll_tasks.discard)
 
-			# 準備完了待ち (条件成立またはタイムアウトまで)
+			# 準備完了待ち (条件成立またはタイムアウトまで。サビ解析が進行中の間はタイムアウトを無効化する)
 			self.READY.clear()
-			try:
-				await asyncio.wait_for(self.READY.wait(), timeout=self.READY_TIMEOUT_SECONDS)
-			except TimeoutError:
+			while True:
 				try:
-					await start_msg.delete()
-				except discord.errors.NotFound:
-					pass
-				except discord.errors.HTTPException:
-					logger.exception("準備完了メッセージの削除に失敗しました")
-				await self._send_to_vc(
-					embed=EmbedsTemplates.warning(
-						title=t("msg.q.ready_timeout.title"),
-						description=t("msg.q.ready_timeout.description"),
-						icon="⏹️",
+					await asyncio.wait_for(self.READY.wait(), timeout=self.READY_TIMEOUT_SECONDS)
+					break
+				except TimeoutError:
+					if not self.playing:
+						break
+					# サビ解析が進行中の間は待機を延長する
+					if self._analysis_in_progress():
+						continue
+					try:
+						await start_msg.delete()
+					except discord.errors.NotFound:
+						pass
+					except discord.errors.HTTPException:
+						logger.exception("準備完了メッセージの削除に失敗しました")
+					await self._send_to_vc(
+						embed=EmbedsTemplates.warning(
+							title=t("msg.q.ready_timeout.title"),
+							description=t("msg.q.ready_timeout.description"),
+							icon="⏹️",
+						)
 					)
-				)
-				self.playing = False
-				self.reset()
-				return False
+					self.playing = False
+					self.reset()
+					return False
 			if not self.playing:
 				try:
 					await start_msg.delete()
@@ -1162,6 +1195,18 @@ class QuizSession:
 				except discord.errors.HTTPException:
 					logger.exception("準備完了メッセージの削除に失敗しました")
 				return False  # 待機中に end() された場合 (全員退出など)
+
+			# サビ解析終了後に開始が選ばれている場合は、解析が終わるまで開始を待つ
+			if self.start_after_analysis and self._analysis_in_progress():
+				await self.ANALYSIS_DONE.wait()
+			if not self.playing:
+				try:
+					await start_msg.delete()
+				except discord.errors.NotFound:
+					pass
+				except discord.errors.HTTPException:
+					logger.exception("準備完了メッセージの削除に失敗しました")
+				return False
 
 			# 準備完了成立後は start_msg から準備完了ボタンを外す
 			try:
