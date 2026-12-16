@@ -267,6 +267,10 @@ class QuizReadyButtonView(discord.ui.View):
 	async def after_analysis_button_callback(self, interaction: discord.Interaction) -> None:
 		logger.debug("サビ解析終了後に開始ボタンクリック: %s", self.session_id)
 
+		# 二重押し対策 (edit 反映前に再入した場合は無視する)
+		if self.after_analysis_button.disabled:
+			return
+
 		if interaction.user is None:
 			await interaction.respond(
 				embed=EmbedsTemplates.internal_error(
@@ -298,17 +302,17 @@ class QuizReadyButtonView(discord.ui.View):
 			)
 			return
 
-		# サビ解析完了まで開始を待つかどうかを切り替える
-		self.session.start_after_analysis = not self.session.start_after_analysis
-		self.after_analysis_button.label = self._after_analysis_label(waiting=self.session.start_after_analysis)
-		self.after_analysis_button.style = (
-			discord.ButtonStyle.secondary if self.session.start_after_analysis else discord.ButtonStyle.primary
-		)
+		# 準備完了のしきい値を待たず、サビ解析完了後に開始する (解析済みなら即開始)
+		self.session.start_after_analysis = True
+		self.after_analysis_button.label = self._after_analysis_label(waiting=True)
+		self.after_analysis_button.style = discord.ButtonStyle.secondary
+		self.disable_all_items()
 
 		try:
 			await interaction.response.edit_message(view=self)
 		except discord.errors.NotFound:
 			pass
+		self.session.READY.set()
 
 
 class QuizNextQButtonView(discord.ui.View):
