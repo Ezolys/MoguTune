@@ -187,7 +187,7 @@ class QuizReadyButtonView(discord.ui.View):
 
 		# サビ解析終了後に開始ボタン (押すと解析完了まで開始を待つ)
 		self.after_analysis_button = discord.ui.Button(
-			style=discord.ButtonStyle.secondary,
+			style=discord.ButtonStyle.secondary if self.session.start_after_analysis else discord.ButtonStyle.primary,
 			label=self._after_analysis_label(waiting=self.session.start_after_analysis),
 			emoji="⏳",
 		)
@@ -302,7 +302,7 @@ class QuizReadyButtonView(discord.ui.View):
 		self.session.start_after_analysis = not self.session.start_after_analysis
 		self.after_analysis_button.label = self._after_analysis_label(waiting=self.session.start_after_analysis)
 		self.after_analysis_button.style = (
-			discord.ButtonStyle.primary if self.session.start_after_analysis else discord.ButtonStyle.secondary
+			discord.ButtonStyle.secondary if self.session.start_after_analysis else discord.ButtonStyle.primary
 		)
 
 		try:
