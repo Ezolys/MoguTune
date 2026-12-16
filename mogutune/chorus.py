@@ -48,7 +48,7 @@ class YTMostReplayedAPI:
 			task.add_done_callback(_prefetch_tasks.discard)
 
 	@classmethod
-	async def get_analysis_status(cls, urls: list[str]) -> dict | None:
+	async def get_analysis_status(cls, urls: list[str], *, timeout_seconds: float = 2) -> dict | None:
 		"""サビ解析の完了状況を取得する (失敗時は None)"""
 		logger.debug("サビ解析ステータス取得")
 		try:
@@ -56,7 +56,7 @@ class YTMostReplayedAPI:
 				cls._API_URL + "analysis/status",
 				json={"urls": urls},
 				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
-				timeout=2,
+				timeout=timeout_seconds,
 			)
 			if res.status_code == 200:
 				d = res.json()

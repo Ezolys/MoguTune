@@ -183,6 +183,10 @@ class QuizSession:
 	"""準備完了待ちのタイムアウト (秒)"""
 	ANALYSIS_POLL_INTERVAL_SECONDS: float = 5.0
 	"""サビ解析進捗のポーリング間隔 (秒)"""
+	ANALYSIS_STATUS_TIMEOUT_SECONDS: float = 5.0
+	"""サビ解析状況取得のタイムアウト (秒)"""
+	ANALYSIS_STATUS_FAILED_THRESHOLD: int = 2
+	"""サビ解析状況の取得失敗を「取得できませんでした」と確定するまでの連続失敗回数"""
 	ready_votes: set[int] = field(default_factory=set)
 	"""準備完了を宣言したユーザーID"""
 	ready_threshold: str = "majority"
@@ -306,7 +310,7 @@ class QuizSession:
 		"""トラックのラウドネス補正後の再生音量を返す (補正できない場合は元の音量)"""
 		return await normalizer.resolve_volume(track, self.PL_VOLUME)
 
-	async def _wait_lufs_analysis(self, state: dict[str, str | bool], edit: Callable[[], Awaitable[None]]) -> None:
+	async def _wait_lufs_analysis(self, state: dict[str, str | bool | int], edit: Callable[[], Awaitable[None]]) -> None:
 		"""全曲のラウドネス解析完了を待つ (進捗を開始メッセージの末尾に表示する)"""
 		if not (normalizer.ENABLED and normalizer.API_URL) or not self.q_tracks:
 			return
@@ -865,23 +869,23 @@ class QuizSession:
 		resolved = await asyncio.gather(*(resolve_youtube_url(track) for track in tracks), return_exceptions=True)
 		return [url for url in resolved if isinstance(url, str) and ("youtube.com/watch" in url or "youtu.be/" in url)]
 
-	async def _analysis_progress_line(self) -> tuple[str, bool]:
-		"""出題対象のサビ解析状況を進捗行と完了フラグで返す (取得できなければ空行・False)"""
+	async def _analysis_progress_line(self) -> tuple[str | None, bool]:
+		"""出題対象のサビ解析状況を (進捗行, 完了フラグ) で返す (取得できなければ None, False)"""
 		urls = await self._resolved_youtube_urls()
 		if not urls:
-			return "", False
-		status = await YTMostReplayedAPI.get_analysis_status(urls)
+			return None, False
+		status = await YTMostReplayedAPI.get_analysis_status(urls, timeout_seconds=self.ANALYSIS_STATUS_TIMEOUT_SECONDS)
 		if not isinstance(status, dict):
-			return "", False
+			return None, False
 		analyzed = status.get("analyzed")
 		total = status.get("total")
 		if not isinstance(analyzed, int) or not isinstance(total, int) or total <= 0:
-			return "", False
+			return None, False
 		if analyzed >= total:
 			return t("msg.q.init.analysis_complete", analyzed, total), True
 		return t("msg.q.init.analysis_progress", analyzed, total), False
 
-	async def _poll_analysis_progress(self, state: dict[str, str | bool], edit: Callable[[], Awaitable[None]]) -> None:
+	async def _poll_analysis_progress(self, state: dict[str, str | bool | int], edit: Callable[[], Awaitable[None]]) -> None:
 		"""サビ解析の進捗を開始メッセージへ表示する (解析完了 or クイズ終了まで)"""
 		while self.playing:
 			await asyncio.sleep(self.ANALYSIS_POLL_INTERVAL_SECONDS)
@@ -890,10 +894,16 @@ class QuizSession:
 			done = False
 			try:
 				line, done = await self._analysis_progress_line()
-				if line:
+				if line is not None:
 					state["analysis"] = line
 					state["analysis_done"] = done
+					state["analysis_failures"] = 0
 					await edit()
+				else:
+					state["analysis_failures"] = int(state["analysis_failures"]) + 1
+					# 未取得のまま失敗が続いた場合のみ「取得できませんでした」へ切り替える
+					if not state["analysis"] and int(state["analysis_failures"]) == self.ANALYSIS_STATUS_FAILED_THRESHOLD:
+						await edit()
 			except discord.errors.NotFound:
 				return
 			except Exception:
@@ -1033,11 +1043,11 @@ class QuizSession:
 			# ラウドネス解析の非同期先読み (問題1再生中に 2 問目以降の解析を完了させる)
 			normalizer.start_prefetch(self.q_tracks)
 
+			# 出題対象のサビ解析状況 (取得できなければ None。先読みの /chorus と競合させないよう先に取得する)
+			analysis_line, analysis_done = await self._analysis_progress_line()
+
 			# サビ解析の先読み (準備完了待ちの進捗表示のため、バックエンドへ解析を依頼する)
 			YTMostReplayedAPI.start_analysis_prefetch(await self._resolved_youtube_urls())
-
-			# 出題対象のサビ解析状況 (取得できなければ空行)
-			analysis_line, analysis_done = await self._analysis_progress_line()
 
 			logger.debug(f"クイズ開始: {self.guild_id}/{self.channel_id}")
 
@@ -1069,10 +1079,11 @@ class QuizSession:
 			# 準備完了の案内行を追記 (ループ内の毎問更新では元の description に戻る)
 			ready_hint = "\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}"))
 
-			# 開始メッセージの表示状態 (サビ解析の進捗行 / 解析完了フラグ / ラウドネス解析の進捗行 / プレイヤー一覧)
-			ui_state: dict[str, str | bool] = {
-				"analysis": analysis_line,
+			# 開始メッセージの表示状態 (サビ解析の進捗行 / 解析完了フラグ / 取得失敗回数 / ラウドネス解析の進捗行 / プレイヤー一覧)
+			ui_state: dict[str, str | bool | int] = {
+				"analysis": analysis_line or "",
 				"analysis_done": analysis_done,
+				"analysis_failures": 0 if analysis_line is not None else 1,
 				"lufs": "",
 				"players": player_list_text,
 			}
@@ -1093,9 +1104,12 @@ class QuizSession:
 				elif analysis:
 					analysis_icon = "⏳"
 					analysis += "\n\n" + t("msg.q.init.analysis_note")
-				else:
+				elif int(ui_state["analysis_failures"]) >= self.ANALYSIS_STATUS_FAILED_THRESHOLD:
 					analysis_icon = "⚠️"
 					analysis = t("msg.q.init.analysis_unavailable") + "\n\n" + t("msg.q.init.analysis_note")
+				else:
+					analysis_icon = "⏳"
+					analysis = t("msg.q.init.analysis_fetching") + "\n\n" + t("msg.q.init.analysis_note")
 				analysis_embed = EmbedsTemplates.info(
 					title=t("msg.q.init.analysis_title"),
 					description=analysis,
