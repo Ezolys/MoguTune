@@ -11,6 +11,7 @@ from sonolink.models import Playable as SonoPlayable
 from sonolink.models import Playlist as SonoPlaylist
 from sonolink.models import SearchResult
 
+from mogutune.chorus import YTMostReplayedAPI
 from mogutune.client import client
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,41 @@ def is_youtube_music_track(track: SonoPlayable) -> bool:
 		return False
 	_video_type = _plugin_info.get("musicVideoType")
 	return isinstance(_video_type, str) and _video_type != "MUSIC_VIDEO_TYPE_UGC"
+
+
+_TITLE_OVERRIDES_MAX = 4096
+_title_overrides: dict[str, tuple[str, str | None]] = {}
+
+
+def title_override_for(track: SonoPlayable) -> tuple[str, str | None] | None:
+	"""動画IDに対応する手動上書き (曲名, アーティスト名) を返す"""
+	if track.source_name != "youtube":
+		return None
+	_identifier = getattr(track, "identifier", None)
+	if not isinstance(_identifier, str):
+		return None
+	return _title_overrides.get(_identifier)
+
+
+async def prefetch_title_overrides(tracks: list[SonoPlayable]) -> None:
+	"""YouTube 曲の楽曲名上書きをバックエンドから取得してキャッシュする (失敗時は通常表示)"""
+	identifiers = [getattr(track, "identifier", None) for track in tracks if track.source_name == "youtube"]
+	video_ids = list(dict.fromkeys(identifier for identifier in identifiers if isinstance(identifier, str) and identifier))
+	if not video_ids:
+		return
+	overrides = await YTMostReplayedAPI.get_title_overrides(video_ids)
+	for video_id in video_ids:
+		_title_overrides.pop(video_id, None)
+	for video_id, data in overrides.items():
+		if not isinstance(video_id, str) or not isinstance(data, dict):
+			continue
+		_title = data.get("title")
+		if not isinstance(_title, str) or not _title:
+			continue
+		_artist = data.get("artist")
+		_title_overrides[video_id] = (_title, _artist if isinstance(_artist, str) and _artist else None)
+		while len(_title_overrides) > _TITLE_OVERRIDES_MAX:
+			_title_overrides.pop(next(iter(_title_overrides)))
 
 
 _RESOLVE_CACHE_MAX = 1024

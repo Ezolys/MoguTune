@@ -43,6 +43,7 @@ from mogutune.track_adapter import (
 	TrackCollection,
 	is_youtube_music_track,
 	resolve_youtube_url,
+	title_override_for,
 	to_core_track,
 	to_core_tracks,
 	to_sono_tracks,
@@ -355,8 +356,16 @@ class QuizSession:
 			return "Unknown"
 
 		title = track.title
-		if with_author and track.author is not None and (track.source_name != "youtube" or is_youtube_music_track(track)):
-			title += f" - {track.author}"
+		author = track.author
+		has_override_artist = False
+		_override = title_override_for(track)
+		if _override is not None:
+			title, override_artist = _override
+			if override_artist is not None:
+				author = override_artist
+				has_override_artist = True
+		if with_author and author is not None and (track.source_name != "youtube" or is_youtube_music_track(track) or has_override_artist):
+			title += f" - {author}"
 		if max_length is not None and len(title) > max_length:
 			return title[:max_length] + "..."
 		return title

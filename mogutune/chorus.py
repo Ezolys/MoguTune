@@ -65,6 +65,31 @@ class YTMostReplayedAPI:
 		return False
 
 	@classmethod
+	async def get_title_overrides(cls, video_ids: list[str]) -> dict[str, dict[str, object]]:
+		"""動画ID一覧に対応する楽曲名の手動上書きを取得する (失敗時は空辞書)"""
+		if not video_ids:
+			return {}
+		try:
+			res = await cls.cl.post(
+				cls._API_URL + "overrides/titles/resolve",
+				json={"video_ids": video_ids},
+				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
+				timeout=3,
+			)
+			if res.status_code == 200:
+				d = res.json()
+				data = d.get("data")
+				if isinstance(data, dict):
+					overrides = data.get("overrides")
+					if isinstance(overrides, dict):
+						return overrides
+			else:
+				logger.warning("楽曲名の上書き取得失敗 - ステータスコード: %s", res.status_code)
+		except Exception:
+			logger.debug("楽曲名の上書き取得失敗", exc_info=True)
+		return {}
+
+	@classmethod
 	async def get_analysis_status(cls, urls: list[str], *, timeout_seconds: float = 2) -> dict | None:
 		"""サビ解析の完了状況を取得する (失敗時は None)"""
 		logger.debug("サビ解析ステータス取得")
