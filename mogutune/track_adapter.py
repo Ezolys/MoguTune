@@ -70,6 +70,17 @@ def unpack_search(result: SearchResult) -> SonoPlayable | list[SonoPlayable] | S
 	return result.result
 
 
+def is_youtube_music_track(track: SonoPlayable) -> bool:
+	"""YouTube Music の楽曲動画 (曲名とアーティスト名が分離されているトラック) かどうかを返す"""
+	if track.source_name != "youtube":
+		return False
+	_plugin_info = getattr(track.data, "plugin_info", None)
+	if not isinstance(_plugin_info, dict):
+		return False
+	_video_type = _plugin_info.get("musicVideoType")
+	return isinstance(_video_type, str) and _video_type != "MUSIC_VIDEO_TYPE_UGC"
+
+
 _RESOLVE_CACHE_MAX = 1024
 _resolve_cache: dict[str, str] = {}
 _resolve_inflight: dict[str, asyncio.Future[str | None]] = {}
