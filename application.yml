@@ -138,7 +138,9 @@ server: # REST and WS server
     enabled: false # Whether to enable HTTP/2 support
 lavalink:
   plugins:
-    - dependency: "com.github.topi314.lavasrc:lavasrc-plugin:4.8.3"
+    # MoguTune フォーク: Spotify API に Accept-Language: ja を送り日本語メタデータを取得
+    - dependency: "com.github.Ezolys.LavaSrc:lavasrc-plugin:b7ad70156efd2195649417f1b97278e82bc04d9b"
+      repository: "https://jitpack.io"
     #- dependency: "dev.lavalink.youtube:youtube-plugin:1.18.2"
 
     # MoguTune フォーク: プレイリストを日本語化し YouTube Music の曲名を使用
