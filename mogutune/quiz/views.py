@@ -9,6 +9,12 @@ from sonolink.models import Playable as SonoPlayable
 from mogutune.chorus import YTMostReplayedAPI
 from mogutune.debug_logger import DebugLogger
 from mogutune.embeds import EmbedsTemplates
+from mogutune.quiz.feedback import (
+	FEEDBACK_DIRECT_MAX,
+	FeedbackTrack,
+	QuizFeedbackModal,
+	QuizFeedbackQuestionSelectView,
+)
 from mogutune.quiz.manager import quiz_session_manager
 from mogutune.quiz.session import QuizSession, ready_threshold_met
 from mogutune.sfx import SFX
@@ -125,10 +131,27 @@ class QuizReplayButtonView(discord.ui.View):
 class QuizEndView(QuizReplayButtonView):
 	"""終了メッセージのページ送り (問題ごとの正解者) 付きリプレイボタン"""
 
-	def __init__(self, query: str, q_count: int, embeds: list[discord.Embed], *args: object, **kwargs: object) -> None:
+	def __init__(
+		self,
+		query: str,
+		q_count: int,
+		embeds: list[discord.Embed],
+		*args: object,
+		feedback_tracks: list[FeedbackTrack] | None = None,
+		guild_id: int | None = None,
+		channel_id: int | None = None,
+		**kwargs: object,
+	) -> None:
 		super().__init__(query, q_count, *args, **kwargs)
 		self.embeds = embeds
 		self.page = 0
+		self.feedback_tracks = feedback_tracks or []
+		self.guild_id = guild_id
+		self.channel_id = channel_id
+
+		self.feedback_button = discord.ui.Button(style=discord.ButtonStyle.secondary, label=t("view.q.feedback.button"), emoji="📝")
+		self.feedback_button.callback = self.feedback_button_callback
+		self.add_item(self.feedback_button)
 
 		if len(embeds) <= 1:
 			return
@@ -141,6 +164,34 @@ class QuizEndView(QuizReplayButtonView):
 		self.add_item(self.prev_button)
 		self.add_item(self.page_button)
 		self.add_item(self.next_button)
+
+	async def feedback_button_callback(self, interaction: discord.Interaction) -> None:
+		logger.debug("フィードバックボタンクリック")
+		if not self.feedback_tracks or self.guild_id is None:
+			await interaction.response.send_message(
+				embed=EmbedsTemplates.error(description=t("view.q.feedback.failed")),
+				ephemeral=True,
+			)
+			return
+
+		context = {
+			"query": self.query,
+			"guild_id": self.guild_id,
+			"channel_id": self.channel_id,
+			"tracks": self.feedback_tracks,
+		}
+		try:
+			if len(self.feedback_tracks) <= FEEDBACK_DIRECT_MAX:
+				await interaction.response.send_modal(QuizFeedbackModal(**context))
+			else:
+				view = QuizFeedbackQuestionSelectView(**context)
+				await interaction.response.send_message(embed=view.embed, view=view, ephemeral=True)
+		except Exception:
+			logger.exception("フィードバック UI の表示に失敗しました")
+			await interaction.response.send_message(
+				embed=EmbedsTemplates.error(description=t("view.q.feedback.failed")),
+				ephemeral=True,
+			)
 
 	async def _show_page(self, interaction: discord.Interaction) -> None:
 		"""現在のページを表示する"""

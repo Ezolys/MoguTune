@@ -23,6 +23,7 @@ from mogutune.chorus import YTMostReplayedAPI
 from mogutune.client import client
 from mogutune.debug_logger import DebugLogger
 from mogutune.embeds import EmbedsTemplates
+from mogutune.quiz.feedback import FeedbackTrack
 from mogutune.quiz.message_writer import QuizMessageWriter
 from mogutune.quiz.permissions import check_voice_permissions
 from mogutune.quiz.player import QuizPlayer
@@ -1337,11 +1338,30 @@ class QuizSession:
 					kept_ranking.append(t("msg.q.others", omitted_ranking))
 				ranking_text = "\n".join(kept_ranking)
 
-				# 問題ごとの正解者をページ分割して終了メッセージを送信する
+				# 問題ごとの正解者をページ分割して終了メッセージで送信する
 				embeds = self._end_embeds(ranking_text, await self._question_result_lines())
+				feedback_tracks = [
+					FeedbackTrack(
+						number=number,
+						display_title=self.format_track_title(track, with_author=True),
+						title=track.title,
+						author=track.author,
+						uri=track.uri,
+						identifier=getattr(track, "identifier", None),
+						source_name=track.source_name,
+					)
+					for number, track in enumerate(self.q_tracks or [], 1)
+				]
 				await self._send_to_vc(
 					embed=embeds[0],
-					view=QuizEndView(self.query, q_count, embeds),  # 再度プレイ + ページ送り
+					view=QuizEndView(
+						self.query,
+						q_count,
+						embeds,
+						feedback_tracks=feedback_tracks,
+						guild_id=self.guild_id,
+						channel_id=self.channel_id,
+					),  # 再度プレイ + ページ送り + フィードバック
 				)
 			except Exception:
 				logger.error("- 終了メッセージ送信/ランキング生成エラー")

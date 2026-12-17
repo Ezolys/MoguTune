@@ -48,6 +48,23 @@ class YTMostReplayedAPI:
 			task.add_done_callback(_prefetch_tasks.discard)
 
 	@classmethod
+	async def send_feedback(cls, payload: dict[str, object]) -> bool:
+		"""フィードバックをバックエンドへ送信する (成功時 True)"""
+		try:
+			res = await cls.cl.post(
+				cls._API_URL + "feedback",
+				json=payload,
+				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
+				timeout=5,
+			)
+			if res.status_code == 200:
+				return True
+			logger.warning("フィードバック送信失敗 - ステータスコード: %s", res.status_code)
+		except Exception:
+			logger.exception("フィードバック送信失敗")
+		return False
+
+	@classmethod
 	async def get_analysis_status(cls, urls: list[str], *, timeout_seconds: float = 2) -> dict | None:
 		"""サビ解析の完了状況を取得する (失敗時は None)"""
 		logger.debug("サビ解析ステータス取得")

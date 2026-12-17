@@ -1,0 +1,287 @@
+# Copyright (c) 2026 Milkeyyy
+
+"""クイズ終了後のフィードバック送信 UI"""
+
+import logging
+import math
+from dataclasses import dataclass
+
+import discord
+from pycord.localizer import t
+
+from mogutune.chorus import YTMostReplayedAPI
+from mogutune.embeds import EmbedsTemplates
+
+logger = logging.getLogger(__name__)
+
+FEEDBACK_DIRECT_MAX = 25
+"""モーダル内のドロップダウンに直接表示できる最大問題数 (Discord の Select 上限)"""
+FEEDBACK_PAGE_SIZE = 25
+"""問題選択ビューの1ページあたりの問題数"""
+_OPTION_LABEL_MAX_LENGTH = 100
+"""SelectOption のラベル最大文字数"""
+
+
+@dataclass(frozen=True)
+class FeedbackTrack:
+	"""フィードバック対象として保持する問題のスナップショット"""
+
+	number: int
+	display_title: str
+	title: str
+	author: str | None
+	uri: str | None
+	identifier: str | None
+	source_name: str
+
+
+def _truncate(text: str, max_length: int = _OPTION_LABEL_MAX_LENGTH) -> str:
+	"""1行に整形しつつ指定文字数以下へ切り詰める"""
+	normalized = " ".join(text.split())
+	if len(normalized) <= max_length:
+		return normalized
+	return normalized[: max_length - 1] + "…"
+
+
+def _question_options(tracks: list[FeedbackTrack], page: int) -> list[discord.SelectOption]:
+	"""指定ページの問題を SelectOption の一覧へ変換する"""
+	start = page * FEEDBACK_PAGE_SIZE
+	end = start + FEEDBACK_PAGE_SIZE
+	return [
+		discord.SelectOption(
+			label=_truncate(f"{track.number}. {track.display_title}"),
+			value=str(track.number),
+		)
+		for track in tracks[start:end]
+	]
+
+
+def _find_track(tracks: list[FeedbackTrack], number: int) -> FeedbackTrack | None:
+	"""問題番号からスナップショットを取得する"""
+	for track in tracks:
+		if track.number == number:
+			return track
+	return None
+
+
+async def _send_error(interaction: discord.Interaction, description: str) -> None:
+	"""エラーを ephemeral で返す (未応答なら応答、応答済みなら followup)"""
+	try:
+		embed = EmbedsTemplates.error(description=description)
+		if interaction.response.is_done():
+			await interaction.followup.send(embed=embed, ephemeral=True)
+		else:
+			await interaction.response.send_message(embed=embed, ephemeral=True)
+	except Exception:
+		logger.debug("フィードバックのエラー応答送信に失敗しました", exc_info=True)
+
+
+class QuizFeedbackModal(discord.ui.DesignerModal):
+	"""フィードバック入力モーダル (問題選択・報告種別・詳細)"""
+
+	def __init__(
+		self,
+		*,
+		query: str,
+		guild_id: int,
+		channel_id: int | None,
+		tracks: list[FeedbackTrack],
+		selected_track: FeedbackTrack | None = None,
+	) -> None:
+		super().__init__(title=t("view.q.feedback.modal_title"))
+		self.query = query
+		self.guild_id = guild_id
+		self.channel_id = channel_id
+		self.tracks = tracks
+		self.selected_track = selected_track
+
+		if selected_track is None:
+			self.question_select = discord.ui.Select(
+				placeholder=t("view.q.feedback.question.placeholder"),
+				options=_question_options(tracks, 0),
+				min_values=1,
+				max_values=1,
+			)
+			self.add_item(discord.ui.TextDisplay(t("view.q.feedback.privacy_notice")))
+			self.add_item(discord.ui.Label(t("view.q.feedback.question.label"), self.question_select))
+		else:
+			self.question_select = None
+			target = t("view.q.feedback.target_line", str(selected_track.number), selected_track.display_title)
+			self.add_item(discord.ui.TextDisplay(f"{target}\n{t('view.q.feedback.privacy_notice')}"))
+
+		self.report_type = discord.ui.RadioGroup(
+			options=[
+				discord.RadioGroupOption(label=t("view.q.feedback.type.title"), value="title"),
+				discord.RadioGroupOption(label=t("view.q.feedback.type.chorus"), value="chorus"),
+			],
+			required=True,
+		)
+		self.add_item(discord.ui.Label(t("view.q.feedback.type.label"), self.report_type))
+
+		self.details = discord.ui.InputText(
+			style=discord.InputTextStyle.paragraph,
+			placeholder=t("view.q.feedback.details.placeholder"),
+			min_length=1,
+			max_length=1000,
+			required=True,
+		)
+		self.add_item(discord.ui.Label(t("view.q.feedback.details.label"), self.details))
+
+	async def callback(self, interaction: discord.Interaction) -> None:
+		try:
+			track = self.selected_track
+			if track is None:
+				values = self.question_select.values if self.question_select is not None else []
+				if not values:
+					await _send_error(interaction, t("view.q.feedback.invalid_question"))
+					return
+				try:
+					number = int(values[0])
+				except ValueError:
+					await _send_error(interaction, t("view.q.feedback.invalid_question"))
+					return
+				track = _find_track(self.tracks, number)
+				if track is None:
+					await _send_error(interaction, t("view.q.feedback.invalid_question"))
+					return
+
+			report_type = self.report_type.value
+			details = (self.details.value or "").strip()
+			if not details:
+				await _send_error(interaction, t("view.q.feedback.empty_message"))
+				return
+			if report_type not in {"title", "chorus"}:
+				await _send_error(interaction, t("view.q.feedback.failed"))
+				return
+
+			user = interaction.user
+			if user is None:
+				await _send_error(interaction, t("view.q.feedback.failed"))
+				return
+
+			payload = {
+				"type": report_type,
+				"guild_id": self.guild_id,
+				"channel_id": self.channel_id,
+				"user_id": user.id,
+				"user_name": user.name,
+				"query": self.query,
+				"question_number": track.number,
+				"question_total": len(self.tracks),
+				"video_id": track.identifier if track.source_name == "youtube" else None,
+				"uri": track.uri,
+				"source_name": track.source_name,
+				"reported_title": track.title,
+				"reported_author": track.author,
+				"message": details,
+			}
+
+			await interaction.response.defer(ephemeral=True)
+			ok = await YTMostReplayedAPI.send_feedback(payload)
+			embed = (
+				EmbedsTemplates.success(description=t("view.q.feedback.sent"))
+				if ok
+				else EmbedsTemplates.error(description=t("view.q.feedback.failed"))
+			)
+			await interaction.followup.send(embed=embed, ephemeral=True)
+		except Exception:
+			logger.exception("フィードバック送信処理に失敗しました")
+			await _send_error(interaction, t("view.q.feedback.failed"))
+
+
+class QuizFeedbackQuestionSelectView(discord.ui.View):
+	"""26問以上の場合に問題を選ぶための一時ビュー"""
+
+	def __init__(
+		self,
+		*,
+		query: str,
+		guild_id: int,
+		channel_id: int | None,
+		tracks: list[FeedbackTrack],
+		**kwargs: object,
+	) -> None:
+		super().__init__(timeout=300, **kwargs)
+		self.query = query
+		self.guild_id = guild_id
+		self.channel_id = channel_id
+		self.tracks = tracks
+		self.page = 0
+		self.total_pages = max(1, math.ceil(len(tracks) / FEEDBACK_PAGE_SIZE))
+
+		self.question_select = discord.ui.Select(
+			placeholder=t("view.q.feedback.question.placeholder"),
+			options=_question_options(tracks, 0),
+			min_values=1,
+			max_values=1,
+			row=0,
+		)
+		self.question_select.callback = self.question_select_callback
+		self.add_item(self.question_select)
+
+		if self.total_pages > 1:
+			self.prev_button = discord.ui.Button(style=discord.ButtonStyle.secondary, label=t("view.q.feedback.prev_button"), disabled=True)
+			self.prev_button.callback = self.prev_button_callback
+			self.page_button = discord.ui.Button(
+				style=discord.ButtonStyle.secondary,
+				label=t("view.q.feedback.page_label", str(self.page + 1), str(self.total_pages)),
+				disabled=True,
+			)
+			self.next_button = discord.ui.Button(style=discord.ButtonStyle.secondary, label=t("view.q.feedback.next_button"))
+			self.next_button.callback = self.next_button_callback
+			self.add_item(self.prev_button)
+			self.add_item(self.page_button)
+			self.add_item(self.next_button)
+
+	@property
+	def embed(self) -> discord.Embed:
+		"""問題選択用の埋め込みを返す"""
+		description = t("view.q.feedback.select_question.description") + "\n\n" + t("view.q.feedback.privacy_notice")
+		return EmbedsTemplates.info(title=t("view.q.feedback.select_question.title"), description=description, icon="📝")
+
+	def _update_page_controls(self) -> None:
+		"""ページ切り替えボタンの状態を更新する"""
+		if self.total_pages <= 1:
+			return
+		self.prev_button.disabled = self.page == 0
+		self.next_button.disabled = self.page >= self.total_pages - 1
+		self.page_button.label = t("view.q.feedback.page_label", str(self.page + 1), str(self.total_pages))
+
+	async def question_select_callback(self, interaction: discord.Interaction) -> None:
+		values = self.question_select.values
+		if not values:
+			return
+		try:
+			number = int(values[0])
+		except ValueError:
+			await _send_error(interaction, t("view.q.feedback.invalid_question"))
+			return
+		track = _find_track(self.tracks, number)
+		if track is None:
+			await _send_error(interaction, t("view.q.feedback.invalid_question"))
+			return
+		modal = QuizFeedbackModal(
+			query=self.query,
+			guild_id=self.guild_id,
+			channel_id=self.channel_id,
+			tracks=self.tracks,
+			selected_track=track,
+		)
+		await interaction.response.send_modal(modal)
+
+	async def prev_button_callback(self, interaction: discord.Interaction) -> None:
+		if self.page > 0:
+			self.page -= 1
+		self._update_page_view()
+		await interaction.response.edit_message(embed=self.embed, view=self)
+
+	async def next_button_callback(self, interaction: discord.Interaction) -> None:
+		if self.page < self.total_pages - 1:
+			self.page += 1
+		self._update_page_view()
+		await interaction.response.edit_message(embed=self.embed, view=self)
+
+	def _update_page_view(self) -> None:
+		"""現在ページの問題を Select へ反映する"""
+		self.question_select.options = _question_options(self.tracks, self.page)
+		self._update_page_controls()
