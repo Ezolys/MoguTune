@@ -4,6 +4,7 @@ import asyncio
 import logging
 import traceback
 from dataclasses import dataclass
+from urllib.parse import parse_qs, urlparse
 
 import sonolink
 from mogutune_core.models import Track as CoreTrack
@@ -15,6 +16,29 @@ from mogutune.chorus import YTMostReplayedAPI
 from mogutune.client import client
 
 logger = logging.getLogger(__name__)
+
+
+def youtube_video_id_from_url(url: str | None) -> str | None:
+	"""YouTube URL から動画IDを抽出する (YouTube 以外・不正値は None)"""
+	if not isinstance(url, str) or not url:
+		return None
+	_parsed = urlparse(url if "://" in url else f"https://{url.lstrip('/')}")
+	_host = (_parsed.hostname or "").lower()
+	for _prefix in ("www.", "m.", "music."):
+		_host = _host.removeprefix(_prefix)
+	if _host == "youtu.be":
+		_candidate = _parsed.path.lstrip("/").split("/", 1)[0]
+	elif _host in {"youtube.com", "youtube-nocookie.com"}:
+		if _parsed.path == "/watch":
+			_candidate = (parse_qs(_parsed.query).get("v") or [None])[0]
+		elif _parsed.path.startswith(("/shorts/", "/embed/", "/live/")):
+			_path_parts = _parsed.path.split("/")[2:]
+			_candidate = _path_parts[0] if _path_parts else None
+		else:
+			_candidate = None
+	else:
+		return None
+	return _candidate if isinstance(_candidate, str) and _candidate else None
 
 
 @dataclass
@@ -86,33 +110,53 @@ _TITLE_OVERRIDES_MAX = 4096
 _title_overrides: dict[str, tuple[str, str | None]] = {}
 
 
+def _title_lookup_key(track: SonoPlayable) -> str | None:
+	"""楽曲名上書きの参照キーを返す (YouTube は動画ID、それ以外は曲 URI)"""
+	if track.source_name == "youtube":
+		_identifier = getattr(track, "identifier", None)
+		return _identifier if isinstance(_identifier, str) and _identifier else None
+	_uri = getattr(track, "uri", None)
+	return _uri if isinstance(_uri, str) and _uri else None
+
+
 def title_override_for(track: SonoPlayable) -> tuple[str, str | None] | None:
-	"""動画IDに対応する手動上書き (曲名, アーティスト名) を返す"""
-	if track.source_name != "youtube":
+	"""トラックに対応する手動上書き (曲名, アーティスト名) を返す"""
+	_key = _title_lookup_key(track)
+	if _key is None:
 		return None
-	_identifier = getattr(track, "identifier", None)
-	if not isinstance(_identifier, str):
-		return None
-	return _title_overrides.get(_identifier)
+	return _title_overrides.get(_key)
 
 
 async def prefetch_title_overrides(tracks: list[SonoPlayable]) -> None:
-	"""YouTube 曲の楽曲名上書きをバックエンドから取得してキャッシュする (失敗時は通常表示)"""
-	identifiers = [getattr(track, "identifier", None) for track in tracks if track.source_name == "youtube"]
-	video_ids = list(dict.fromkeys(identifier for identifier in identifiers if isinstance(identifier, str) and identifier))
-	if not video_ids:
+	"""楽曲名の手動上書きをバックエンドから取得してキャッシュする (失敗時は通常表示)"""
+	video_ids: list[str] = []
+	track_uris: list[str] = []
+	keys: list[str] = []
+	for track in tracks:
+		_key = _title_lookup_key(track)
+		if _key is None:
+			continue
+		keys.append(_key)
+		if track.source_name == "youtube":
+			video_ids.append(_key)
+		else:
+			track_uris.append(_key)
+	video_ids = list(dict.fromkeys(video_ids))
+	track_uris = list(dict.fromkeys(track_uris))
+	for _key in keys:
+		_title_overrides.pop(_key, None)
+	if not video_ids and not track_uris:
 		return
-	overrides = await YTMostReplayedAPI.get_title_overrides(video_ids)
-	for video_id in video_ids:
-		_title_overrides.pop(video_id, None)
-	for video_id, data in overrides.items():
-		if not isinstance(video_id, str) or not isinstance(data, dict):
+	overrides = await YTMostReplayedAPI.get_title_overrides(video_ids, track_uris)
+	requested = set(video_ids) | set(track_uris)
+	for _key, data in overrides.items():
+		if not isinstance(_key, str) or _key not in requested or not isinstance(data, dict):
 			continue
 		_title = data.get("title")
 		if not isinstance(_title, str) or not _title:
 			continue
 		_artist = data.get("artist")
-		_title_overrides[video_id] = (_title, _artist if isinstance(_artist, str) and _artist else None)
+		_title_overrides[_key] = (_title, _artist if isinstance(_artist, str) and _artist else None)
 		while len(_title_overrides) > _TITLE_OVERRIDES_MAX:
 			_title_overrides.pop(next(iter(_title_overrides)))
 
@@ -201,3 +245,13 @@ async def _resolve_youtube_url_uncached(track: SonoPlayable) -> str | None:
 		logger.error("Failed to search YouTube track.")
 		logger.error(traceback.format_exc())
 	return None
+
+
+async def resolve_youtube_video_id(track: SonoPlayable) -> str | None:
+	"""トラックの YouTube 動画IDを返す (YouTube は identifier、非 YouTube は解決した URL から抽出)"""
+	if track.source_name == "youtube":
+		_identifier = getattr(track, "identifier", None)
+		if isinstance(_identifier, str) and _identifier:
+			return _identifier
+	_url = await resolve_youtube_url(track)
+	return youtube_video_id_from_url(_url)

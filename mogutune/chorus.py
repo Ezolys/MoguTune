@@ -65,14 +65,21 @@ class YTMostReplayedAPI:
 		return False
 
 	@classmethod
-	async def get_title_overrides(cls, video_ids: list[str]) -> dict[str, dict[str, object]]:
-		"""動画ID一覧に対応する楽曲名の手動上書きを取得する (失敗時は空辞書)"""
-		if not video_ids:
+	async def get_title_overrides(
+		cls,
+		video_ids: list[str],
+		track_uris: list[str] | None = None,
+	) -> dict[str, dict[str, object]]:
+		"""動画ID・曲URI一覧に対応する楽曲名の手動上書きを取得する (失敗時は空辞書)"""
+		if not video_ids and not track_uris:
 			return {}
 		try:
+			payload: dict[str, list[str]] = {"video_ids": video_ids}
+			if track_uris:
+				payload["track_uris"] = track_uris
 			res = await cls.cl.post(
 				cls._API_URL + "overrides/titles/resolve",
-				json={"video_ids": video_ids},
+				json=payload,
 				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
 				timeout=3,
 			)

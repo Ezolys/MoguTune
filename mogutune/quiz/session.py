@@ -43,6 +43,7 @@ from mogutune.track_adapter import (
 	TrackCollection,
 	is_youtube_music_track,
 	resolve_youtube_url,
+	resolve_youtube_video_id,
 	title_override_for,
 	to_core_track,
 	to_core_tracks,
@@ -197,6 +198,8 @@ class QuizSession:
 	"""サビ解析進捗のポーリング間隔 (秒)"""
 	ANALYSIS_STATUS_TIMEOUT_SECONDS: float = 5.0
 	"""サビ解析状況取得のタイムアウト (秒)"""
+	FEEDBACK_VIDEO_ID_TIMEOUT_SECONDS: float = 3.0
+	"""フィードバック用 YouTube 動画ID解決のタイムアウト (秒)"""
 	ANALYSIS_STATUS_FAILED_THRESHOLD: int = 2
 	"""サビ解析状況の取得失敗を「取得できませんでした」と確定するまでの連続失敗回数"""
 	analysis_state: str = "unknown"
@@ -1361,6 +1364,18 @@ class QuizSession:
 				# 問題ごとの正解者をページ分割して終了メッセージで送信する
 				embeds = self._end_embeds(ranking_text, await self._question_result_lines())
 				feedback_notice = self._feedback_notice_embed()
+				_feedback_q_tracks = list(self.q_tracks or [])
+				try:
+					_resolved_video_ids = await asyncio.wait_for(
+						asyncio.gather(
+							*(resolve_youtube_video_id(track) for track in _feedback_q_tracks),
+							return_exceptions=True,
+						),
+						timeout=self.FEEDBACK_VIDEO_ID_TIMEOUT_SECONDS,
+					)
+				except TimeoutError:
+					_resolved_video_ids = [None] * len(_feedback_q_tracks)
+				feedback_video_ids = [video_id if isinstance(video_id, str) and video_id else None for video_id in _resolved_video_ids]
 				feedback_tracks = [
 					FeedbackTrack(
 						number=number,
@@ -1369,9 +1384,10 @@ class QuizSession:
 						author=track.author,
 						uri=track.uri,
 						identifier=getattr(track, "identifier", None),
+						video_id=video_id,
 						source_name=track.source_name,
 					)
-					for number, track in enumerate(self.q_tracks or [], 1)
+					for number, (track, video_id) in enumerate(zip(_feedback_q_tracks, feedback_video_ids, strict=True), 1)
 				]
 				view = QuizEndView(
 					self.query,

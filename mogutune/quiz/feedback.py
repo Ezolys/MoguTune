@@ -32,6 +32,7 @@ class FeedbackTrack:
 	author: str | None
 	uri: str | None
 	identifier: str | None
+	video_id: str | None
 	source_name: str
 
 
@@ -168,7 +169,7 @@ class QuizFeedbackModal(discord.ui.DesignerModal):
 				"query": self.query,
 				"question_number": track.number,
 				"question_total": len(self.tracks),
-				"video_id": track.identifier if track.source_name == "youtube" else None,
+				"video_id": track.video_id,
 				"uri": track.uri,
 				"source_name": track.source_name,
 				"reported_title": track.title,
