@@ -4,12 +4,18 @@ from pycord.localizer import t
 
 class EmbedsTemplates:
 	@classmethod
-	def info(cls, title: str, description: str = "", icon: str = ":information_source:") -> discord.Embed:
+	def info(
+		cls,
+		title: str,
+		description: str = "",
+		icon: str = ":information_source:",
+		colour: discord.Colour | None = None,
+	) -> discord.Embed:
 		"""情報表示用埋め込みメッセージ"""
 		return discord.Embed(
 			title=icon + " " + title,
 			description=description,
-			colour=discord.Colour.from_rgb(74, 126, 183),
+			colour=colour or discord.Colour.from_rgb(74, 126, 183),
 		)
 
 	@classmethod

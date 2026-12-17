@@ -441,6 +441,7 @@ class QuizSession:
 			title=t("msg.q.end.feedback.title"),
 			description=t("msg.q.end.feedback.description"),
 			icon="📝",
+			colour=discord.Colour.from_rgb(230, 126, 34),
 		)
 
 	def _end_embeds(self, ranking_text: str, question_lines: list[str]) -> list[discord.Embed]:
@@ -1167,6 +1168,7 @@ class QuizSession:
 					title=t("msg.q.init.analysis_title"),
 					description=analysis,
 					icon=analysis_icon,
+					colour=discord.Colour.from_rgb(155, 89, 182),
 				)
 				return [info_embed, analysis_embed]
 
