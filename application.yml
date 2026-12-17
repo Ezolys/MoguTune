@@ -142,7 +142,7 @@ lavalink:
     #- dependency: "dev.lavalink.youtube:youtube-plugin:1.18.2"
 
     # MoguTune フォーク: プレイリストを日本語化し YouTube Music の曲名を使用
-    - dependency: "com.github.Ezolys.youtube-source:youtube-plugin:8acdbe8d0672b8d30d61588e5da510f2410e6594"
+    - dependency: "com.github.Ezolys.youtube-source:youtube-plugin:2d06c11a44251c953b364ba1a8f3366dbd344c8b"
       repository: "https://jitpack.io"
 
     # ラウドネスノーマライゼーション (ピークリミッター)
