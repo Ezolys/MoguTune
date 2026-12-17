@@ -434,6 +434,15 @@ class QuizSession:
 				lines.append(t("msg.q.end.questions.line", number, title, who))
 		return lines
 
+	@staticmethod
+	def _feedback_notice_embed() -> discord.Embed:
+		"""フィードバック案内用の埋め込みを生成する"""
+		return EmbedsTemplates.info(
+			title=t("msg.q.end.feedback.title"),
+			description=t("msg.q.end.feedback.description"),
+			icon="📝",
+		)
+
 	def _end_embeds(self, ranking_text: str, question_lines: list[str]) -> list[discord.Embed]:
 		"""終了メッセージのページ一覧を生成する (問題が無い場合は1ページのみ)"""
 		base = t("msg.q.end.description", ranking_text)
@@ -1349,6 +1358,7 @@ class QuizSession:
 
 				# 問題ごとの正解者をページ分割して終了メッセージで送信する
 				embeds = self._end_embeds(ranking_text, await self._question_result_lines())
+				feedback_notice = self._feedback_notice_embed()
 				feedback_tracks = [
 					FeedbackTrack(
 						number=number,
@@ -1361,17 +1371,16 @@ class QuizSession:
 					)
 					for number, track in enumerate(self.q_tracks or [], 1)
 				]
-				await self._send_to_vc(
-					embed=embeds[0],
-					view=QuizEndView(
-						self.query,
-						q_count,
-						embeds,
-						feedback_tracks=feedback_tracks,
-						guild_id=self.guild_id,
-						channel_id=self.channel_id,
-					),  # 再度プレイ + ページ送り + フィードバック
-				)
+				view = QuizEndView(
+					self.query,
+					q_count,
+					embeds,
+					feedback_notice=feedback_notice,
+					feedback_tracks=feedback_tracks,
+					guild_id=self.guild_id,
+					channel_id=self.channel_id,
+				)  # 再度プレイ + ページ送り + フィードバック
+				await self._send_to_vc(embeds=[embeds[0], feedback_notice], view=view)
 			except Exception:
 				logger.error("- 終了メッセージ送信/ランキング生成エラー")
 				logger.error(traceback.format_exc())

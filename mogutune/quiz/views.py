@@ -137,6 +137,7 @@ class QuizEndView(QuizReplayButtonView):
 		q_count: int,
 		embeds: list[discord.Embed],
 		*args: object,
+		feedback_notice: discord.Embed | None = None,
 		feedback_tracks: list[FeedbackTrack] | None = None,
 		guild_id: int | None = None,
 		channel_id: int | None = None,
@@ -145,6 +146,7 @@ class QuizEndView(QuizReplayButtonView):
 		super().__init__(query, q_count, *args, **kwargs)
 		self.embeds = embeds
 		self.page = 0
+		self.feedback_notice = feedback_notice
 		self.feedback_tracks = feedback_tracks or []
 		self.guild_id = guild_id
 		self.channel_id = channel_id
@@ -193,13 +195,20 @@ class QuizEndView(QuizReplayButtonView):
 				ephemeral=True,
 			)
 
+	def _current_embeds(self) -> list[discord.Embed]:
+		"""現在ページの埋め込み一覧を返す (フィードバック案内は末尾に固定する)"""
+		embeds = [self.embeds[self.page]]
+		if self.feedback_notice is not None:
+			embeds.append(self.feedback_notice)
+		return embeds
+
 	async def _show_page(self, interaction: discord.Interaction) -> None:
 		"""現在のページを表示する"""
 		self.prev_button.disabled = self.page == 0
 		self.next_button.disabled = self.page >= len(self.embeds) - 1
 		self.page_button.label = f"{self.page + 1}/{len(self.embeds)}"
 		try:
-			await interaction.response.edit_message(embed=self.embeds[self.page], view=self)
+			await interaction.response.edit_message(embeds=self._current_embeds(), view=self)
 		except discord.errors.NotFound:
 			pass
 
