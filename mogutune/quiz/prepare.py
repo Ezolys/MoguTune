@@ -18,7 +18,7 @@ from mogutune.playlists import Playlist
 from mogutune.quiz.manager import quiz_session_manager
 from mogutune.quiz.permissions import check_voice_permissions
 from mogutune.storage import storage
-from mogutune.track_adapter import TrackCollection, prefetch_title_overrides, unpack_search
+from mogutune.track_adapter import TrackCollection, unpack_search
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
@@ -219,12 +219,6 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 			await _leave_vc(voice_channel.guild)
 			await safe_edit(msg, embed=EmbedsTemplates.error(description=t("cmd.play.not_a_playlist_url")))
 			return
-
-		# 楽曲名の手動上書きをあらかじめ取得しておく (失敗時は通常の曲名で表示)
-		try:
-			await prefetch_title_overrides(playlist_result.tracks)
-		except Exception:
-			logger.debug("楽曲名の上書き取得に失敗", exc_info=True)
 
 		tracks = TrackCollection(
 			tracks=playlist_result.tracks,

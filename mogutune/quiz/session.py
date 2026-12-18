@@ -42,6 +42,7 @@ from mogutune.sfx import SFX
 from mogutune.track_adapter import (
 	TrackCollection,
 	is_youtube_music_track,
+	prefetch_title_overrides,
 	resolve_youtube_url,
 	resolve_youtube_video_id,
 	title_override_for,
@@ -1090,6 +1091,12 @@ class QuizSession:
 			core_questions = trackpool.sample_questions(to_core_tracks(self.q_original_tracks), q_count, self.rng)
 			self.q_tracks = to_sono_tracks(core_questions, self.q_original_tracks)
 			self.q_tracks_count = q_count
+
+			# 出題対象の楽曲名の手動上書きを取得しておく (失敗時は通常の曲名で表示)
+			try:
+				await prefetch_title_overrides(self.q_tracks)
+			except Exception:
+				logger.debug("楽曲名の上書き取得に失敗", exc_info=True)
 
 			# ラウドネス解析の非同期先読み (問題1再生中に 2 問目以降の解析を完了させる)
 			normalizer.start_prefetch(self.q_tracks)
