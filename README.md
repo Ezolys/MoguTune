@@ -2,11 +2,20 @@
 <img width="1920" height="960" alt="MoguTune_Banner_GitHub" src="https://github.com/user-attachments/assets/623376e1-7643-4903-bd74-03b4e03f45ae" />
 </div>
 
-[![GitHub License](https://img.shields.io/github/license/Ezolys/MoguTune?style=for-the-badge)](./LICENSE)
-[![GitHub Sponsors](https://img.shields.io/github/sponsors/Milkeyyy?style=for-the-badge)](https://github.com/sponsors/Milkeyyy)
-
-[![Python](https://img.shields.io/badge/python-%233670A0.svg?style=for-the-badge&logo=python&logoColor=ffdd54)](https://www.python.org)
-![GitHub Release](https://img.shields.io/github/v/release/Ezolys/MoguTune?style=for-the-badge)
+<p align="center">
+  <a href="./LICENSE"><img alt="GitHub License" src="https://img.shields.io/github/license/Ezolys/MoguTune?style=for-the-badge"></a>
+  <a href="https://github.com/Ezolys/MoguTune/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/Ezolys/MoguTune?style=for-the-badge"></a>
+  <a href="https://github.com/sponsors/Milkeyyy"><img alt="GitHub Sponsors" src="https://img.shields.io/github/sponsors/Milkeyyy?style=for-the-badge"></a>
+  <br>
+  <a href="https://www.python.org/"><img alt="Python" src="https://img.shields.io/github/languages/top/Ezolys/MoguTune?style=for-the-badge&labelColor=306998&logo=python&logoColor=ffdd54"></a>
+  <br>
+  <a href="https://opencode.ai/"><img alt="Vibe Coded 70%" src="https://img.shields.io/badge/Vibe%20Coded-70%25-green?style=for-the-badge"></a>
+  <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214"><img alt="DeepSeek V4.1 Flash 1214" src="https://img.shields.io/badge/DeepSeek--V4.1--Flash--1214-4D6BFE?style=flat-square&logo=deepseek&logoColor=4D6BFE&labelColor=white"></a>
+  <a href="https://huggingface.co/zai-org/GLM-5.3"><img alt="GLM-5.3" src="https://img.shields.io/badge/GLM--5.3-black?style=flat-square&logo=z.ai&logoColor=black&labelColor=white"></a>
+  <br>
+  <a href="https://en.wikipedia.org/wiki/Hand"><img alt="Hand Coded 30%" src="https://img.shields.io/badge/Hand%20Coded-30%25-red?style=for-the-badge"></a>
+  <a href="https://www.keychron.com/collections/keychron-k-max-series-keyboard/products/keychron-k3-max-qmk-via-wireless-custom-mechanical-keyboard"><img alt="Keychron K3 Max QMK/VIA" src="https://img.shields.io/badge/Keychron_K3_Max-F06500?style=flat-square&logo=data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiIHN0YW5kYWxvbmU9Im5vIj8+CjwhLS0gQ3JlYXRlZCB3aXRoIElua3NjYXBlIChodHRwOi8vd3d3Lmlua3NjYXBlLm9yZy8pIC0tPgoKPHN2ZwogICB2ZXJzaW9uPSIxLjEiCiAgIGlkPSJzdmcxIgogICB3aWR0aD0iMzkuMjUzMzM0IgogICBoZWlnaHQ9IjM5LjI1MzMzNCIKICAgdmlld0JveD0iMCAwIDM5LjI1MzMzNSAzOS4yNTMzMzQiCiAgIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIKICAgeG1sbnM6c3ZnPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CiAgPGRlZnMKICAgICBpZD0iZGVmczEiIC8+CiAgPGcKICAgICBpZD0iZzEiCiAgICAgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLTM3Ljc5NTQ2OCwtMjI2Ljc3MjQpIj4KICAgIDxwYXRoCiAgICAgICBpZD0icGF0aDE2IgogICAgICAgZD0ibSAwLDAgYyAwLC04LjEzIC02LjU5LC0xNC43MiAtMTQuNzIsLTE0LjcyIC04LjEzLDAgLTE0LjcyLDYuNTkgLTE0LjcyLDE0LjcyIDAsOC4xMyA2LjU5LDE0LjcyIDE0LjcyLDE0LjcyIEMgLTYuNTksMTQuNzIgMCw4LjEzIDAsMCIKICAgICAgIHN0eWxlPSJmaWxsOiMwNDAwMDA7ZmlsbC1vcGFjaXR5OjE7ZmlsbC1ydWxlOm5vbnplcm87c3Ryb2tlOm5vbmUiCiAgICAgICB0cmFuc2Zvcm09Im1hdHJpeCgxLjMzMzMzMzMsMCwwLC0xLjMzMzMzMzMsNzcuMDQ4OCwyNDYuMzk5MDcpIgogICAgICAgY2xpcC1wYXRoPSJub25lIiAvPgogICAgPGcKICAgICAgIGlkPSJnODgiCiAgICAgICBzdHlsZT0iZGlzcGxheTppbmxpbmUiPgogICAgICA8cGF0aAogICAgICAgICBpZD0icGF0aDE4IgogICAgICAgICBkPSJtIDQyLjE2Nyw5MS44MzggaCAtMS43OTYgdiAxMy44OTYgaCAxLjc5NiB6IgogICAgICAgICBzdHlsZT0iZmlsbDojZmZmZmZmO2ZpbGwtb3BhY2l0eToxO2ZpbGwtcnVsZTpub256ZXJvO3N0cm9rZTpub25lIgogICAgICAgICB0cmFuc2Zvcm09Im1hdHJpeCgxLjMzMzMzMzMsMCwwLC0xLjMzMzMzMzMsMCwzNzcuOTUzMzMpIiAvPgogICAgICA8cGF0aAogICAgICAgICBpZD0icGF0aDE5IgogICAgICAgICBkPSJtIDM2LjgwNiwxMDUuNzUxIGggOS4xMzUgdiAtMS43OTcgaCAtOS4xMzUgeiIKICAgICAgICAgc3R5bGU9ImZpbGw6I2ZmZmZmZjtmaWxsLW9wYWNpdHk6MTtmaWxsLXJ1bGU6bm9uemVybztzdHJva2U6bm9uZSIKICAgICAgICAgdHJhbnNmb3JtPSJtYXRyaXgoMS4zMzMzMzMzLDAsMCwtMS4zMzMzMzMzLDAsMzc3Ljk1MzMzKSIgLz4KICAgICAgPHBhdGgKICAgICAgICAgaWQ9InBhdGgyMCIKICAgICAgICAgZD0ibSAwLDAgLTEuMjcyLDEuMjcyIDYuNzUsNi43MzEgaCAyLjU0NCB6IgogICAgICAgICBzdHlsZT0iZmlsbDojZmZmZmZmO2ZpbGwtb3BhY2l0eToxO2ZpbGwtcnVsZTpub256ZXJvO3N0cm9rZTpub25lIgogICAgICAgICB0cmFuc2Zvcm09Im1hdHJpeCgxLjMzMzMzMzMsMCwwLC0xLjMzMzMzMzMsNTUuNTgzMzMzLDI1MS41NDYyNykiIC8+CiAgICAgIDxwYXRoCiAgICAgICAgIGlkPSJwYXRoMjEiCiAgICAgICAgIGQ9Ik0gMCwwIDEuMzYyLDEuMTc4IDcuMjI5LC01Ljg1NSA0LjY5NCwtNS44NTkgWiIKICAgICAgICAgc3R5bGU9ImZpbGw6I2ZmZmZmZjtmaWxsLW9wYWNpdHk6MTtmaWxsLXJ1bGU6bm9uemVybztzdHJva2U6bm9uZSIKICAgICAgICAgdHJhbnNmb3JtPSJtYXRyaXgoMS4zMzMzMzMzLDAsMCwtMS4zMzMzMzMzLDU3LjczOTYsMjQ3LjcyKSIgLz4KICAgIDwvZz4KICAgIDxwYXRoCiAgICAgICBpZD0icGF0aDIyIgogICAgICAgZD0ibSAwLDAgYyAtNS44OTcsMCAtMTAuNjk1LDQuNzk4IC0xMC42OTUsMTAuNjk2IDAsNS44OTggNC43OTgsMTAuNjk2IDEwLjY5NSwxMC42OTYgNC40NCwwIDguMjU1LC0yLjcyMSA5Ljg3MSwtNi41ODIgaCAyLjAwOCBDIDEwLjE2OSwxOS43MzEgNS40OTYsMjMuMjc5IDAsMjMuMjc5IGMgLTYuOTM4LDAgLTEyLjU4MywtNS42NDUgLTEyLjU4MywtMTIuNTgzIDAsLTYuOTM5IDUuNjQ1LC0xMi41ODMgMTIuNTgzLC0xMi41ODMgNS41MiwwIDEwLjIxMSwzLjU3OCAxMS45MDIsOC41MzMgSCA5Ljg5NCBDIDguMjk0LDIuNzUxIDQuNDY0LDAgMCwwIgogICAgICAgc3R5bGU9ImZpbGw6I2ZmZmZmZjtmaWxsLW9wYWNpdHk6MTtmaWxsLXJ1bGU6bm9uemVybztzdHJva2U6bm9uZSIKICAgICAgIHRyYW5zZm9ybT0ibWF0cml4KDEuMzMzMzMzMywwLDAsLTEuMzMzMzMzMyw1Ny44NzU2LDI2MC42NjAxMykiCiAgICAgICBjbGlwLXBhdGg9Im5vbmUiIC8+CiAgPC9nPgo8L3N2Zz4K&logoColor=black&labelColor=white"></a>
+</p>
 
 
 ## 📃 概要
@@ -31,7 +40,7 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 ボットに関する質問などは以下の Discord サーバーからお願いします。
 
-[![Support Discord](https://img.shields.io/badge/Discord-%235865F2.svg?style=for-the-badge&logo=discord&logoColor=white&label=Support)](https://discord.gg/bMf9dDjndC)
+[![Support Discord](https://img.shields.io/badge/Discord-Join-%235865F2.svg?style=for-the-badge&color=gray&labelColor=5865F2&logo=discord&logoColor=white)](https://discord.gg/bMf9dDjndC)
 
 
 ### 機能要望・不具合報告
@@ -83,6 +92,15 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 > `/end` を実行すると、クイズを強制的に終了することができます。この場合、ランキングは終了時点のスコアになります。
 
 <img width="436" height="473" alt="image" src="https://github.com/user-attachments/assets/b00fe5f4-a57d-4c28-913d-688ef078eee5" />
+
+
+### 楽曲に関するフィードバック
+
+クイズのプレイ中、楽曲名やアーティスト名の表記が誤っていたり、サビの再生位置がずれていたりした場合は、クイズ終了後に表示される `フィードバックを送る` ボタンから報告のご協力をお願いします。
+
+<img width="471" height="334" alt="image" src="https://github.com/user-attachments/assets/e6c9e14e-641c-40cb-b823-f04baff68a26" />
+
+<img width="480" height="646" alt="image" src="https://github.com/user-attachments/assets/0c8880a0-f234-462e-b3f5-9db288181724" />
 
 
 ### 進行方式について
@@ -209,6 +227,33 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 - `/lavalink_node_info [node]`
 
   Lavalink ノードの情報を表示します。(ボットのオーナー限定)
+
+
+## 🎧 対応プラットフォーム
+
+このボットが対応しているプラットフォームは以下のとおりです。
+
+![YouTube](https://img.shields.io/badge/YouTube-FF0000?style=flat-square&logo=youtube&logoColor=white)
+![Spotify](https://img.shields.io/badge/Spotify-1DB954?style=flat-square&logo=spotify&logoColor=white)
+![SoundCloud](https://img.shields.io/badge/SoundCloud-FF5500?style=flat-square&logo=soundcloud&logoColor=white)
+![Bandcamp](https://img.shields.io/badge/Bandcamp-629AA9?style=flat-square&logo=bandcamp&logoColor=white)
+
+上記以外のプラットフォームも使用可能ですが、Lavalink の設定や導入しているプラグインによって異なります。
+
+詳しくは以下のリンク先を参照してください。
+
+- Lavalink: https://github.com/lavalink-devs/Lavalink
+- youtube-source (プラグイン): https://github.com/lavalink-devs/youtube-source
+- LavaSrc (プラグイン): https://github.com/topi314/LavaSrc
+
+
+### 直接再生することのできないプラットフォームについて
+
+Spotify などの直接オーディオを取得することができないプラットフォームのURLを使用する場合は、楽曲のメタデータを元に YouTube などのオーディオを取得できるプラットフォームから再生されます。
+
+そのため、一部のマイナーな楽曲などは誤ったオーディオが取得され、全く関係のない楽曲が再生されることがあります。
+
+> これは Lavalink のプラグインである LavaSrc の仕様です。詳しくは[こちら](https://github.com/topi314/LavaSrc#what-is-mirroring)を参照してください。
 
 
 ## 🔋 セルフホスト
@@ -379,36 +424,6 @@ JSONモードの注意点:
 | `SFX_QUIZ_CORRECT` | 正解したとき |
 | `SFX_QUIZ_INCORRECT` | 不正解のとき |
 | `SFX_QUIZ_ERROR` | 楽曲の再生に失敗したとき |
-
-
-## 🎧 対応プラットフォームについて
-
-
-### 直接再生することのできないプラットフォームについて
-
-Spotify などの直接オーディオを取得することができないプラットフォームのURLを使用する場合は、楽曲のメタデータを元に YouTube などのオーディオを取得できるプラットフォームから再生されます。
-
-そのため、一部のマイナーな楽曲などは誤ったオーディオが取得され、全く関係のない楽曲が再生されることがあります。
-
-> これは Lavalink のプラグインである LavaSrc の仕様です。詳しくは[こちら](https://github.com/topi314/LavaSrc#what-is-mirroring)を参照してください。
-
-
-### `/play` コマンドに渡すことができるURL
-
-このボットで正式に対応しているプラットフォームは以下のとおりです。
-
-- YouTube / YouTube Music (プレイリスト/アルバム)
-- Spotify (プレイリスト/アルバム/アーティスト)
-- SoundCloud
-- Bandcamp
-
-上記以外のプラットフォームも使用可能ですが、Lavalink の設定や導入しているプラグインによって異なります。
-
-詳しくは以下のリンク先を参照してください。
-
-- Lavalink: https://github.com/lavalink-devs/Lavalink
-- youtube-source (プラグイン): https://github.com/lavalink-devs/youtube-source
-- LavaSrc (プラグイン): https://github.com/topi314/LavaSrc
 
 
 ## 📚 関連リポジトリー
