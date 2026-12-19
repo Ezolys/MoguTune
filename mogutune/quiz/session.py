@@ -671,6 +671,7 @@ class QuizSession:
 					),
 					track,
 				)
+				_panel = self.set_footer_track_info(_panel, track)
 				listen_url = await self.resolve_track_link_url(track)
 				listen_button = link_button(t("view.q.listen_button.label"), listen_url, emoji="🎧") if listen_url is not None else None
 				controls = [discord.ui.ActionRow(listen_button)] if listen_button is not None else []

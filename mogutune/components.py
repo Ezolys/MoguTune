@@ -233,21 +233,20 @@ def _panel_texts(panel: Panel) -> tuple[str, str, str, str]:
 	"""パネルの (見出し, 本文, 画像横テキスト, フッター) を返す (TextDisplay の上限内に収める)"""
 	heading = _heading_text(panel)
 	footer_text = _footer_text(panel)
+	separator = 2 if heading and panel.description else 0
 	thumbnail_text = panel.thumbnail_text
 	if thumbnail_text:
-		remaining = max(0, MAX_TEXT_DISPLAY_CHARS - len(heading) - len(footer_text))
-		thumbnail_text = truncate_text(thumbnail_text, remaining)
-		description_budget = remaining - len(thumbnail_text)
+		budget = max(0, MAX_TEXT_DISPLAY_CHARS - len(heading) - len(footer_text) - separator)
+		thumbnail_text = truncate_text(thumbnail_text, budget)
+		description_budget = budget - len(thumbnail_text)
 		description = truncate_text(panel.description, max(0, description_budget)) if panel.description else ""
 		return heading, description, thumbnail_text, footer_text
-	split = bool(panel.thumbnail_url and heading)
-	separator = 0 if split else (2 if heading and panel.description else 0)
 	description_budget = MAX_TEXT_DISPLAY_CHARS - len(heading) - len(footer_text) - separator
 	description = truncate_text(panel.description, max(0, description_budget)) if panel.description else ""
 	return heading, description, "", footer_text
 
 
-def panel_container(
+def panel_container(  # noqa: PLR0915
 	panel: Panel,
 	*,
 	controls: Sequence[discord.ui.ActionRow] = (),
@@ -256,46 +255,68 @@ def panel_container(
 	items: list[discord.ui.ViewItem] = []
 
 	heading, description, thumbnail_text, footer_text = _panel_texts(panel)
-	if thumbnail_text:
-		thumbnail_section = (
-			discord.ui.Section(
-				discord.ui.TextDisplay(thumbnail_text),
-				accessory=_SizedThumbnail(panel.thumbnail_url, size=THUMBNAIL_SIZE_LARGE),
-			)
-			if panel.thumbnail_url
-			else discord.ui.TextDisplay(thumbnail_text)
-		)
-		if panel.thumbnail_text_first:
+	if panel.thumbnail_url:
+		if panel.thumbnail_text_first and thumbnail_text:
 			if heading:
 				items.append(discord.ui.TextDisplay(heading))
-			items.append(thumbnail_section)
+			section_texts = [thumbnail_text]
 			if description:
-				items.append(discord.ui.TextDisplay(description))
-		else:
-			if heading:
-				items.append(discord.ui.TextDisplay(heading))
-			if description:
-				items.append(discord.ui.TextDisplay(description))
-			items.append(thumbnail_section)
-	elif panel.thumbnail_url and heading:
-		items.append(
-			discord.ui.Section(
-				discord.ui.TextDisplay(heading),
-				accessory=_SizedThumbnail(panel.thumbnail_url, size=THUMBNAIL_SIZE_LARGE),
-			)
-		)
-		if description:
-			items.append(discord.ui.TextDisplay(description))
-	elif heading or description:
-		body = "\n\n".join(part for part in (heading, description) if part)
-		if panel.thumbnail_url:
+				section_texts.append(description)
+			if footer_text:
+				section_texts.append(footer_text)
 			items.append(
 				discord.ui.Section(
-					discord.ui.TextDisplay(body),
+					*(discord.ui.TextDisplay(text) for text in section_texts),
 					accessory=_SizedThumbnail(panel.thumbnail_url, size=THUMBNAIL_SIZE_LARGE),
 				)
 			)
+			footer_text = ""
+		elif thumbnail_text:
+			if heading:
+				items.append(discord.ui.TextDisplay(heading))
+			if description:
+				items.append(discord.ui.TextDisplay(description))
+			section_texts = [thumbnail_text]
+			if footer_text:
+				section_texts.append(footer_text)
+			items.append(
+				discord.ui.Section(
+					*(discord.ui.TextDisplay(text) for text in section_texts),
+					accessory=_SizedThumbnail(panel.thumbnail_url, size=THUMBNAIL_SIZE_LARGE),
+				)
+			)
+			footer_text = ""
 		else:
+			section_texts = []
+			main_text = "\n\n".join(part for part in (heading, description) if part)
+			if main_text:
+				section_texts.append(main_text)
+			if footer_text:
+				section_texts.append(footer_text)
+			if section_texts:
+				items.append(
+					discord.ui.Section(
+						*(discord.ui.TextDisplay(text) for text in section_texts),
+						accessory=_SizedThumbnail(panel.thumbnail_url, size=THUMBNAIL_SIZE_LARGE),
+					)
+				)
+				footer_text = ""
+	elif thumbnail_text:
+		if panel.thumbnail_text_first:
+			if heading:
+				items.append(discord.ui.TextDisplay(heading))
+			items.append(discord.ui.TextDisplay(thumbnail_text))
+			if description:
+				items.append(discord.ui.TextDisplay(description))
+		else:
+			if heading:
+				items.append(discord.ui.TextDisplay(heading))
+			if description:
+				items.append(discord.ui.TextDisplay(description))
+			items.append(discord.ui.TextDisplay(thumbnail_text))
+	else:
+		body = "\n\n".join(part for part in (heading, description) if part)
+		if body:
 			items.append(discord.ui.TextDisplay(body))
 
 	if footer_text:
@@ -368,15 +389,13 @@ async def _self_check() -> None:  # noqa: PLR0915
 	assert thumb_payload["accent_color"] == SUCCESS_COLOUR.value  # noqa: S101
 	children = thumb_payload["components"]
 	assert children[0]["type"] == int(discord.ComponentType.section)  # noqa: S101
-	assert children[0]["components"][0]["content"] == "## :white_check_mark: Done"  # noqa: S101
+	section_children = children[0]["components"]
+	assert section_children[0]["content"] == "## :white_check_mark: Done\n\nResult"  # noqa: S101
+	assert section_children[1]["content"] == "-# ISRC: ABC\n-# Source: test"  # noqa: S101
 	assert children[0]["accessory"]["type"] == int(discord.ComponentType.thumbnail)  # noqa: S101
 	assert children[0]["accessory"]["media"]["url"] == "https://example.com/art.png"  # noqa: S101
 	assert children[0]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
-	assert children[1]["type"] == int(discord.ComponentType.text_display)  # noqa: S101
-	assert children[1]["content"] == "Result"  # noqa: S101
-	assert children[2]["type"] == int(discord.ComponentType.separator)  # noqa: S101
-	assert children[3]["content"] == "-# ISRC: ABC\n-# Source: test"  # noqa: S101
-	assert children[4]["type"] == int(discord.ComponentType.action_row)  # noqa: S101
+	assert children[1]["type"] == int(discord.ComponentType.action_row)  # noqa: S101
 	# サーバーから再取得したThumbnailでrefreshされてもsizeを維持する
 	thumb_section = thumb_view.children[0].items[0]  # type: ignore[attr-defined]
 	refreshed_thumbnail = ThumbnailComponent(
@@ -387,21 +406,22 @@ async def _self_check() -> None:  # noqa: PLR0915
 	assert count_components(thumb_view.to_components()) <= MAX_COMPONENTS  # noqa: S101
 	assert text_display_length(thumb_view.to_components()) <= MAX_TEXT_DISPLAY_CHARS  # noqa: S101
 
-	# thumbnail_text 指定時は見出し・本文の下に曲名行用 Section を配置する
+	# thumbnail_text 指定時は見出し・本文の下に曲名行＋フッターの Section を配置する
 	song_panel = PanelTemplates.success(title="Done", description="Answerer: @user")
 	song_panel.thumbnail_url = "https://example.com/art.png"
 	song_panel.thumbnail_text = "☑️ Answer: **Song**"
 	song_panel.footer = "Source: test"
 	song_view = panel_view(song_panel)
 	song_children = song_view.to_components()[0]["components"]
+	assert len(song_children) == 3  # noqa: S101, PLR2004
 	assert song_children[0]["content"] == "## :white_check_mark: Done"  # noqa: S101
 	assert song_children[1]["content"] == "Answerer: @user"  # noqa: S101
 	assert song_children[2]["type"] == int(discord.ComponentType.section)  # noqa: S101
-	assert song_children[2]["components"][0]["content"] == "☑️ Answer: **Song**"  # noqa: S101
+	song_section_children = song_children[2]["components"]
+	assert song_section_children[0]["content"] == "☑️ Answer: **Song**"  # noqa: S101
+	assert song_section_children[1]["content"] == "-# Source: test"  # noqa: S101
 	assert song_children[2]["accessory"]["type"] == int(discord.ComponentType.thumbnail)  # noqa: S101
 	assert song_children[2]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
-	assert song_children[3]["type"] == int(discord.ComponentType.separator)  # noqa: S101
-	assert song_children[4]["content"] == "-# Source: test"  # noqa: S101
 	assert text_display_length(song_view.to_components()) <= MAX_TEXT_DISPLAY_CHARS  # noqa: S101
 
 	# リンクボタン (http(s) の有効なURLのみ)
@@ -489,10 +509,11 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		info_children = start_payload[0]["components"]
 		assert info_children[0]["content"] == "## :information_source: Quiz"  # noqa: S101
 		assert info_children[1]["type"] == int(discord.ComponentType.section)  # noqa: S101
-		assert info_children[1]["components"][0]["content"] == "- Playlist: **My Playlist**"  # noqa: S101
+		start_section_children = info_children[1]["components"]
+		assert start_section_children[0]["content"] == "- Playlist: **My Playlist**"  # noqa: S101
+		assert start_section_children[1]["content"] == "Players"  # noqa: S101
 		assert info_children[1]["accessory"]["media"]["url"] == playlist_artwork  # noqa: S101
 		assert info_children[1]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
-		assert info_children[2]["content"] == "Players"  # noqa: S101
 		info_link_row = info_children[-1]
 		assert info_link_row["type"] == int(discord.ComponentType.action_row)  # noqa: S101
 		assert info_link_row["components"][0]["url"] == playlist_url  # noqa: S101
@@ -510,7 +531,7 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		start_children = start_payload[0]["components"]
 		assert start_children[0]["content"] == "## :information_source: Quiz"  # noqa: S101
 		assert start_children[1]["accessory"]["media"]["url"] == playlist_artwork  # noqa: S101
-		assert start_children[2]["content"] == "Players2"  # noqa: S101
+		assert start_children[1]["components"][1]["content"] == "Players2"  # noqa: S101
 		assert start_children[-1]["components"][0]["url"] == playlist_url  # noqa: S101
 
 		# 画像なしでもプレイリスト名の行は表示される
@@ -592,7 +613,9 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		assert answer_children[0]["content"] == "## :white_check_mark: Correct"  # noqa: S101
 		assert answer_children[1]["content"] == "解答者: @user"  # noqa: S101
 		assert answer_children[2]["type"] == int(discord.ComponentType.section)  # noqa: S101
-		assert answer_children[2]["components"][0]["content"] == "☑️ 答え: **Song**"  # noqa: S101
+		answer_section_children = answer_children[2]["components"]
+		assert answer_section_children[0]["content"] == "☑️ 答え: **Song**"  # noqa: S101
+		assert answer_section_children[1]["content"] == "-# ISRC: ABC\n-# Source: test"  # noqa: S101
 		assert answer_children[2]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
 		assert answer_children[2]["accessory"]["media"]["url"] == "https://example.com/art.png"  # noqa: S101
 		answer_view.update_panel(
