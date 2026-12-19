@@ -18,8 +18,8 @@ class YTMostReplayedAPI:
 
 	@classmethod
 	async def get_chorus_info(cls, youtube_url: str) -> int | None:
-		"""YTMostReplayedAPI サビ部分のデータを取得して、サビ開始2秒前の再生位置 (ミリ秒) を返す"""
-		logger.debug("YTMostReplayedAPI 情報取得")
+		"""Backend API からサビ部分のデータを取得して、サビ開始2秒前の再生位置 (ミリ秒) を返す"""
+		logger.debug("Backend API 情報取得")
 		try:
 			res = await cls.cl.get(
 				cls._API_URL + "chorus",
@@ -35,7 +35,7 @@ class YTMostReplayedAPI:
 						# サビ頭からではなく2秒前から再生する
 						return max(int(start_time * 1000) - 2000, 0)
 		except Exception:
-			logger.error("YTMostReplayedAPI 情報取得失敗")
+			logger.error("Backend API 情報取得失敗")
 			logger.error(traceback.format_exc())
 		return None
 

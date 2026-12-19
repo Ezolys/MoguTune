@@ -220,7 +220,7 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 - `/about`
 
-  ボットや各バックエンド (YTMostReplayedAPI / SheetSage Worker / Lavalink / Dashboard) のバージョン、開発者情報を表示します。
+  ボットや各バックエンド (Backend API / CA Worker / Lavalink / Dashboard) のバージョン、開発者情報を表示します。
 
 
 - `/ping`

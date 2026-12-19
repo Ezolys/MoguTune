@@ -28,17 +28,17 @@ def _version_text(version: object) -> str:
 
 
 def _format_api_lines(result: dict | None) -> list[str]:
-	"""YTMostReplayedAPI と SheetSage Worker の表示行を返す"""
+	"""Backend API と CA Worker の表示行を返す"""
 	if result is None:
-		return ["- YTMostReplayedAPI: Unknown", "- SheetSage Worker: Unknown"]
-	lines = [f"- YTMostReplayedAPI: {_version_text(result.get('api'))}"]
+		return ["- Backend API: Unknown", "- CA Worker: Unknown"]
+	lines = [f"- Backend API: {_version_text(result.get('api'))}"]
 	worker = result.get("worker")
 	worker_version = worker.get("version") if isinstance(worker, dict) else None
 	if not isinstance(worker_version, str) or not worker_version:
-		lines.append("- SheetSage Worker: Unknown")
+		lines.append("- CA Worker: Unknown")
 		return lines
 	suffix = "" if worker.get("online") else " (offline)"
-	lines.append(f"- SheetSage Worker: {_version_text(worker_version)}{suffix}")
+	lines.append(f"- CA Worker: {_version_text(worker_version)}{suffix}")
 	return lines
 
 
@@ -47,12 +47,12 @@ async def _fetch_api_lines() -> list[str]:
 	try:
 		return _format_api_lines(await YTMostReplayedAPI.get_backend_version())
 	except Exception:
-		logger.debug("YTMostReplayedAPI のバージョン取得に失敗", exc_info=True)
+		logger.debug("Backend API のバージョン取得に失敗", exc_info=True)
 		return _format_api_lines(None)
 
 
 async def _fetch_lavalink_lines(nodes: list[sonolink.Node]) -> list[str]:
-	"""Lavalink ノードごとのバージョン・プラグインの表示行を返す"""
+	"""Lavalink ノードごとのバージョンの表示行を返す"""
 	if not nodes:
 		return ["- Lavalink: Unknown"]
 	multiple = len(nodes) > 1
@@ -64,8 +64,7 @@ async def _fetch_lavalink_lines(nodes: list[sonolink.Node]) -> list[str]:
 			continue
 		try:
 			info = await asyncio.wait_for(node.fetch_info(), timeout=BACKEND_TIMEOUT_S)
-			plugins = ", ".join(f"`{plugin.name} v{plugin.version}`" for plugin in info.plugins)
-			value = _version_text(info.version.semver) + (f" ({plugins})" if plugins else "")
+			value = _version_text(info.version.semver)
 		except Exception:
 			logger.debug("Lavalink のバージョン取得に失敗", exc_info=True)
 			value = "Unknown"
@@ -113,22 +112,22 @@ def _self_check() -> None:
 	assert _version_text(None) == "Unknown"  # noqa: S101
 	assert _version_text("") == "Unknown"  # noqa: S101
 	assert _version_text("1.2.3") == "`v1.2.3`"  # noqa: S101
-	assert _format_api_lines(None) == ["- YTMostReplayedAPI: Unknown", "- SheetSage Worker: Unknown"]  # noqa: S101
+	assert _format_api_lines(None) == ["- Backend API: Unknown", "- CA Worker: Unknown"]  # noqa: S101
 	assert _format_api_lines({"api": "0.6.1", "worker": {"version": "0.6.1", "online": True}}) == [  # noqa: S101
-		"- YTMostReplayedAPI: `v0.6.1`",
-		"- SheetSage Worker: `v0.6.1`",
+		"- Backend API: `v0.6.1`",
+		"- CA Worker: `v0.6.1`",
 	]
 	assert _format_api_lines({"api": "0.6.1", "worker": {"version": "0.6.1", "online": False}}) == [  # noqa: S101
-		"- YTMostReplayedAPI: `v0.6.1`",
-		"- SheetSage Worker: `v0.6.1` (offline)",
+		"- Backend API: `v0.6.1`",
+		"- CA Worker: `v0.6.1` (offline)",
 	]
 	assert _format_api_lines({"api": "0.6.1", "worker": None}) == [  # noqa: S101
-		"- YTMostReplayedAPI: `v0.6.1`",
-		"- SheetSage Worker: Unknown",
+		"- Backend API: `v0.6.1`",
+		"- CA Worker: Unknown",
 	]
 	assert _format_api_lines({"api": None, "worker": {"version": None, "online": False}}) == [  # noqa: S101
-		"- YTMostReplayedAPI: Unknown",
-		"- SheetSage Worker: Unknown",
+		"- Backend API: Unknown",
+		"- CA Worker: Unknown",
 	]
 	print("about self-check passed")  # noqa: T201
 

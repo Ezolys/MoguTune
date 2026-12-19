@@ -842,7 +842,7 @@ class QuizAnswerButtonView(discord.ui.View):
 		self.session.schedule_analysis_footer(_embed, _track)
 
 		# 答えの楽曲を再生する
-		# ソースが YouTube の場合は YTMostReplayedAPI からリプレイ回数が最も多い部分を取得してそこから再生する
+		# ソースが YouTube の場合は Backend API からリプレイ回数が最も多い部分を取得してそこから再生する
 		if self.session.pl.current is not None and self.session.pl.current.uri is not None:
 			# ボタンが既に押されて進行要求済み (NEXT 設定済み) の場合はリプレイを再生しない
 			if self.session.NEXT.is_set():

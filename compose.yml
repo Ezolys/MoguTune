@@ -32,7 +32,7 @@ services:
       SFX_QUIZ_Q: ${SFX_QUIZ_Q}
       SFX_QUIZ_A: ${SFX_QUIZ_A}
 
-      # Backend API (YTMostReplayedAPI) URL and Secret [Option]
+      # Backend API URL and Secret [Option]
       BACKEND_API_URL: ${BACKEND_API_URL}
       BACKEND_API_SECRET: ${BACKEND_API_SECRET}
 
