@@ -8,10 +8,13 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import discord
+from discord.components import Thumbnail as ThumbnailComponent
 from pycord.localizer import t
 
 if TYPE_CHECKING:
 	from collections.abc import Sequence
+
+	from discord.components import UnfurledMediaItem
 
 MAX_COMPONENTS = 40
 """1メッセージあたりの最大コンポーネント数 (ネスト含む)"""
@@ -36,6 +39,65 @@ WARNING_COLOUR = discord.Colour.from_rgb(255, 204, 77)
 
 ERROR_COLOUR = discord.Colour.from_rgb(221, 46, 68)
 """エラー用のアクセントカラー"""
+
+THUMBNAIL_SIZE_LARGE = 1
+"""Thumbnail の表示サイズ (1=Large, 85px)"""
+
+
+class _SizedThumbnailComponent(ThumbnailComponent):
+	"""py-cord が未対応の Thumbnail.size をシリアライズするコンポーネント"""
+
+	__slots__ = ("size",)
+
+	def to_dict(self) -> dict[str, object]:
+		payload = super().to_dict()
+		payload["size"] = self.size
+		return payload
+
+
+class _SizedThumbnail(discord.ui.Thumbnail):
+	"""Thumbnail.size を指定できるようにする py-cord 互換 UI コンポーネント"""
+
+	def __init__(
+		self,
+		url: str,
+		*,
+		size: int = THUMBNAIL_SIZE_LARGE,
+		description: str | None = None,
+		spoiler: bool = False,
+		id: int | None = None,  # noqa: A002
+	) -> None:
+		self.size = size
+		super().__init__(url, description=description, spoiler=spoiler, id=id)
+
+	# shortcut: py-cord 2.8.1 が Thumbnail.size に未対応のため独自シリアライズする。公式対応後に削除する
+	def _generate_underlying(
+		self,
+		*,
+		media: UnfurledMediaItem | None = None,
+		description: str | None = None,
+		spoiler: bool | None = False,
+		id: int | None = None,  # noqa: A002
+	) -> _SizedThumbnailComponent:
+		if self._underlying is None:
+			self._underlying = _SizedThumbnailComponent._raw_construct(  # noqa: SLF001
+				type=discord.ComponentType.thumbnail,
+				id=None,
+				media=None,
+				description=None,
+				spoiler=None,
+				size=self.size,
+			)
+		existing = self._underlying
+		self._underlying = _SizedThumbnailComponent._raw_construct(  # noqa: SLF001
+			type=discord.ComponentType.thumbnail,
+			id=id or existing.id,
+			media=media or existing.media,
+			description=description or existing.description,
+			spoiler=spoiler if spoiler is not None else existing.spoiler,
+			size=self.size,
+		)
+		return self._underlying
 
 
 def truncate_text(text: str, max_chars: int = MAX_TEXT_DISPLAY_CHARS) -> str:
@@ -165,14 +227,15 @@ def _footer_text(panel: Panel) -> str:
 	return "\n".join(f"-# {line}" for line in panel.footer.splitlines())
 
 
-def _body_text(panel: Panel) -> str:
-	"""パネルの本文 TextDisplay 用テキストを返す (TextDisplay の上限内に収める)"""
+def _panel_texts(panel: Panel) -> tuple[str, str, str]:
+	"""パネルの (見出し, 本文, フッター) テキストを返す (TextDisplay の上限内に収める)"""
 	heading = _heading_text(panel)
 	footer_text = _footer_text(panel)
-	separator = 2 if heading and panel.description else 0
+	split = bool(panel.thumbnail_url and heading)
+	separator = 0 if split else (2 if heading and panel.description else 0)
 	description_budget = MAX_TEXT_DISPLAY_CHARS - len(heading) - len(footer_text) - separator
 	description = truncate_text(panel.description, max(0, description_budget)) if panel.description else ""
-	return "\n\n".join(part for part in (heading, description) if part)
+	return heading, description, footer_text
 
 
 def panel_container(
@@ -183,19 +246,28 @@ def panel_container(
 	"""Panel の内容を1つの Container として組み立てる"""
 	items: list[discord.ui.ViewItem] = []
 
-	body = _body_text(panel)
-	if body:
+	heading, description, footer_text = _panel_texts(panel)
+	if panel.thumbnail_url and heading:
+		items.append(
+			discord.ui.Section(
+				discord.ui.TextDisplay(heading),
+				accessory=_SizedThumbnail(panel.thumbnail_url, size=THUMBNAIL_SIZE_LARGE),
+			)
+		)
+		if description:
+			items.append(discord.ui.TextDisplay(description))
+	elif heading or description:
+		body = "\n\n".join(part for part in (heading, description) if part)
 		if panel.thumbnail_url:
 			items.append(
 				discord.ui.Section(
 					discord.ui.TextDisplay(body),
-					accessory=discord.ui.Thumbnail(panel.thumbnail_url),
+					accessory=_SizedThumbnail(panel.thumbnail_url, size=THUMBNAIL_SIZE_LARGE),
 				)
 			)
 		else:
 			items.append(discord.ui.TextDisplay(body))
 
-	footer_text = _footer_text(panel)
 	if footer_text:
 		items.append(discord.ui.Separator(divider=True, spacing=discord.SeparatorSpacingSize.small))
 		items.append(discord.ui.TextDisplay(footer_text))
@@ -266,11 +338,22 @@ async def _self_check() -> None:  # noqa: PLR0915
 	assert thumb_payload["accent_color"] == SUCCESS_COLOUR.value  # noqa: S101
 	children = thumb_payload["components"]
 	assert children[0]["type"] == int(discord.ComponentType.section)  # noqa: S101
+	assert children[0]["components"][0]["content"] == "## :white_check_mark: Done"  # noqa: S101
 	assert children[0]["accessory"]["type"] == int(discord.ComponentType.thumbnail)  # noqa: S101
 	assert children[0]["accessory"]["media"]["url"] == "https://example.com/art.png"  # noqa: S101
-	assert children[1]["type"] == int(discord.ComponentType.separator)  # noqa: S101
-	assert children[2]["content"] == "-# ISRC: ABC\n-# Source: test"  # noqa: S101
-	assert children[3]["type"] == int(discord.ComponentType.action_row)  # noqa: S101
+	assert children[0]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
+	assert children[1]["type"] == int(discord.ComponentType.text_display)  # noqa: S101
+	assert children[1]["content"] == "Result"  # noqa: S101
+	assert children[2]["type"] == int(discord.ComponentType.separator)  # noqa: S101
+	assert children[3]["content"] == "-# ISRC: ABC\n-# Source: test"  # noqa: S101
+	assert children[4]["type"] == int(discord.ComponentType.action_row)  # noqa: S101
+	# サーバーから再取得したThumbnailでrefreshされてもsizeを維持する
+	thumb_section = thumb_view.children[0].items[0]  # type: ignore[attr-defined]
+	refreshed_thumbnail = ThumbnailComponent(
+		{"type": 11, "id": 9, "media": {"url": "https://example.com/art.png"}, "description": None, "spoiler": False}
+	)
+	thumb_section.accessory.refresh_component(refreshed_thumbnail)  # type: ignore[union-attr]
+	assert thumb_view.to_components()[0]["components"][0]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
 	assert count_components(thumb_view.to_components()) <= MAX_COMPONENTS  # noqa: S101
 	assert text_display_length(thumb_view.to_components()) <= MAX_TEXT_DISPLAY_CHARS  # noqa: S101
 
@@ -424,6 +507,10 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		assert answer_link_row["type"] == int(discord.ComponentType.action_row)  # noqa: S101
 		assert answer_link_row["components"][0]["style"] == int(discord.ButtonStyle.link)  # noqa: S101
 		assert answer_link_row["components"][0]["url"] == listen_url  # noqa: S101
+		answer_children = answer_view.to_components()[0]["components"]
+		assert answer_children[0]["components"][0]["content"] == "## :white_check_mark: Correct"  # noqa: S101
+		assert answer_children[0]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
+		assert answer_children[1]["content"] == "Answer"  # noqa: S101
 		answer_view.update_panel(
 			components.PanelTemplates.info(title="Q", description="D"),
 			show_controls=True,
