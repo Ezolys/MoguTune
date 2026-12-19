@@ -220,6 +220,14 @@ class QuizSession:
 	"""問題番号ごとの正解者ID (None は正解者なし。開始していない問題は含まれない)"""
 	participant_questions: dict[int, int] = field(default_factory=dict)
 	"""参加したユーザーIDごとの参加問題数 (途中参加・途中退出を反映する。リーダーボードの集計対象)"""
+	quiz_id: str = ""
+	"""クイズ記録を紐付けるID"""
+	playlist_record: telemetry.PlaylistSnapshot | None = field(default=None, repr=False, compare=False)
+	"""クイズで使われたプレイリスト/アルバムの記録用情報"""
+	_question_records: list[telemetry.QuestionRecord] = field(default_factory=list, repr=False, compare=False)
+	"""開始した問題の記録"""
+	_current_question_record: telemetry.QuestionRecord | None = field(default=None, repr=False, compare=False)
+	"""現在の問題の記録"""
 
 	async def add_player(self, user_id: int) -> None:
 		"""プレイヤーを追加"""
@@ -259,6 +267,39 @@ class QuizSession:
 		# roster へ直接参加するため、リーダーボード集計用の参加者もここで登録する
 		for user_id in queued:
 			self.participant_questions.setdefault(user_id, 0)
+
+	def _start_question_record(self, track: SonoPlayable) -> None:
+		"""現在の問題の記録を開始する"""
+		record = telemetry.QuestionRecord(
+			guild_id=self.guild_id,
+			channel_id=self.channel_id,
+			question_number=self.current_q_number,
+			track=telemetry.TrackSnapshot.from_core_track(to_core_track(track)),
+			started_at=self.q_start_time or datetime.datetime.now(tz=datetime.UTC),
+			participant_ids=sorted(player.id for player in self.roster.players),
+		)
+		self._question_records.append(record)
+		self._current_question_record = record
+
+	def _resolve_question_record(self, outcome: str, *, correct_user_id: int | None = None) -> None:
+		"""現在の問題の結果を記録する (既に確定済みなら上書きしない)"""
+		record = self._current_question_record
+		if record is None or record.outcome != "unfinished":
+			return
+		record.outcome = outcome
+		record.correct_user_id = correct_user_id
+		record.resolved_at = datetime.datetime.now(tz=datetime.UTC)
+
+	def _record_wrong_attempt(self, user_id: int, reason: str) -> None:
+		"""現在の問題の誤答を記録する"""
+		record = self._current_question_record
+		if record is None or record.outcome != "unfinished":
+			return
+		record.wrong_attempts.append(telemetry.WrongAttempt(user_id=user_id, reason=reason, at=datetime.datetime.now(tz=datetime.UTC)))
+
+	def mark_question_skipped(self) -> None:
+		"""現在の問題をスキップとして記録する"""
+		self._resolve_question_record("skipped")
 
 	def is_player_joined(self, user_id: int) -> bool:
 		"""プレイヤーが参加しているかどうかを返す"""
@@ -582,6 +623,7 @@ class QuizSession:
 		self.q_resolved = True
 		self.answering_player = None
 		self.q_results.setdefault(self.current_q_number, None)
+		self._resolve_question_record("playback_error")
 		self.refresh()
 		self.q_wait_seconds = 0
 
@@ -614,6 +656,7 @@ class QuizSession:
 		self.q_resolved = True
 		self.expect_user_next = True
 		self.q_results.setdefault(self.current_q_number, None)
+		self._resolve_question_record("timed_out")
 		self.q_wait_seconds = 4
 
 		_title = self.format_track_title(track, with_author=True)
@@ -689,6 +732,10 @@ class QuizSession:
 		self.vote_progression = None
 		self.q_results = {}
 		self.participant_questions = {}
+		self.quiz_id = ""
+		self.playlist_record = None
+		self._question_records = []
+		self._current_question_record = None
 		self.analysis_state = "unknown"
 		self.ANALYSIS_DONE.clear()
 		self.start_after_analysis = False
@@ -1003,6 +1050,7 @@ class QuizSession:
 			self.playing = True
 			self.reset()
 			self.started_at = datetime.datetime.now(tz=datetime.UTC)
+			self.quiz_id = telemetry.new_quiz_id()
 
 			self.guild = client.get_guild(self.guild_id)  # fetch
 			if self.guild is None:
@@ -1119,9 +1167,18 @@ class QuizSession:
 			logger.debug(tracks.plugin_info)
 
 			# 表示するプレイリスト (アルバム) のタイトルの種類を設定する
-			playlist_title_prefix = t("msg.q.init.description.playlist_type.playlist")
-			if tracks.plugin_info is not None and tracks.tracks[0].source_name == "spotify" and tracks.plugin_info.get("type") == "album":
-				playlist_title_prefix = t("msg.q.init.description.playlist_type.album")
+			is_album = (
+				tracks.plugin_info is not None and tracks.tracks[0].source_name == "spotify" and tracks.plugin_info.get("type") == "album"
+			)
+			playlist_kind = "album" if is_album else "playlist"
+			playlist_title_prefix = t(f"msg.q.init.description.playlist_type.{playlist_kind}")
+			self.playlist_record = telemetry.PlaylistSnapshot(
+				key=telemetry.playlist_key(query),
+				name=tracks.name,
+				kind=playlist_kind,
+				source=telemetry.playlist_source(query),
+				track_total=len(tracks.tracks),
+			)
 
 			# 表示するプレイリスト名のテキストを生成 (URLの場合はリンクにする)
 			if query.startswith("http"):
@@ -1323,6 +1380,9 @@ class QuizSession:
 				for player in self.roster.players:
 					self.participant_questions[player.id] = self.participant_questions.get(player.id, 0) + 1
 
+				# 問題ごとの記録を開始する
+				self._start_question_record(q)
+
 				logger.debug("- 再生開始")
 
 				# 再生 (SonoLink の play() は現在の paused 状態を引き継ぐため明示的に解除する)
@@ -1427,6 +1487,8 @@ class QuizSession:
 						correct_counts[player_id] = correct_counts.get(player_id, 0) + 1
 				await telemetry.record_quiz_history(
 					telemetry.QuizHistory(
+						quiz_id=self.quiz_id,
+						playlist=self.playlist_record,
 						guild_id=self.guild_id,
 						guild_name=self.guild.name if self.guild is not None else None,
 						channel_id=self.channel_id,
@@ -1443,6 +1505,12 @@ class QuizSession:
 				)
 			except Exception:
 				logger.exception("- クイズ履歴記録エラー")
+
+			# 問題ごとの記録を保存する (ダッシュボード用。失敗しても終了処理は継続する)
+			try:
+				await telemetry.record_quiz_questions(self.quiz_id, self._question_records)
+			except Exception:
+				logger.exception("- 問題記録エラー")
 
 			logger.debug("クイズ終了")
 			# 終了
@@ -1605,6 +1673,7 @@ class QuizSession:
 			if self.answering_player:
 				# 不正解
 				self.answering_player.incorrect()
+				self._record_wrong_attempt(self.answering_player.id, "answer_timeout")
 				# 解答時間切れを全員に表示する
 				self._set_q_msg_state(
 					EmbedsTemplates.error(
@@ -1701,6 +1770,7 @@ class QuizSession:
 			player.correct()
 			# 問題ごとの正解者を記録する (正解は1問につき1人)
 			self.q_results[self.current_q_number] = player.id
+			self._resolve_question_record("correct", correct_user_id=player.id)
 			# 次の問題へ進む
 			# logger.debug("- 次の問題へ")
 			# self.NEXT.set()
@@ -1712,6 +1782,7 @@ class QuizSession:
 		# 解答ができる状態にする
 		self.can_answered = True
 		player.incorrect()
+		self._record_wrong_attempt(user_id, "wrong_answer")
 		self.ANSWERED.set()
 		return None
 

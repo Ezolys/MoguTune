@@ -814,6 +814,7 @@ class QuizAnswerButtonView(discord.ui.View):
 		self.session.restore_track_after_sfx = False
 		# 問題ごとの結果に「正解者なし」を記録する (正解済みの場合は上書きしない)
 		self.session.q_results.setdefault(self.session.current_q_number, None)
+		self.session.mark_question_skipped()
 
 		# 通知メッセージを表示させるために問題終了後の待機時間を4秒にする
 		self.session.q_wait_seconds = 4
