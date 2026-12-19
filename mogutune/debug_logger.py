@@ -7,7 +7,7 @@ import discord
 import uuid_utils as uuid
 
 from mogutune import telemetry
-from mogutune.embeds import EmbedsTemplates
+from mogutune.components import PanelTemplates, panel_view
 
 logger = logging.getLogger(__name__)
 
@@ -66,8 +66,10 @@ class DebugLogger:
 		try:
 			desc_section = f"\n概要\n```{description}```" if description else ""
 			await cls.debug_channel.send(
-				embed=EmbedsTemplates.internal_error(
-					description=f"エラーコード\n```{error_code}```{desc_section}\nトレースバック\n```{traceback_text}```"
+				view=panel_view(
+					PanelTemplates.internal_error(
+						description=f"エラーコード\n```{error_code}```{desc_section}\nトレースバック\n```{traceback_text}```"
+					)
 				)
 			)
 		except Exception:

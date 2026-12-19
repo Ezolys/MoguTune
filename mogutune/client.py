@@ -15,8 +15,8 @@ from sonolink.models import InactivitySettings
 
 from mogutune import telemetry
 from mogutune.app import App
+from mogutune.components import PanelTemplates, panel_view
 from mogutune.debug_logger import DebugLogger
-from mogutune.embeds import EmbedsTemplates
 from mogutune.kumasan import KumaSan
 from mogutune.localizations import Localization
 from mogutune.logger import setup_logging
@@ -331,13 +331,13 @@ async def on_application_command_error(
 	if isinstance(ex, commands.CommandOnCooldown):
 		await telemetry.record_command(build_record("cooldown"))
 		await ctx.respond(
-			embed=EmbedsTemplates.warning(description=t("cmdmsg.cooldown_warning", int(ex.retry_after))),
+			view=panel_view(PanelTemplates.warning(description=t("cmdmsg.cooldown_warning", int(ex.retry_after)))),
 			ephemeral=True,
 		)
 	# 実行者がオーナーではない
 	elif isinstance(ex, commands.NotOwner):
 		await telemetry.record_command(build_record("not_owner"))
-		await ctx.respond(embed=EmbedsTemplates.error(description=t("cmdmsg.not_owner")), ephemeral=True)
+		await ctx.respond(view=panel_view(PanelTemplates.error(description=t("cmdmsg.not_owner"))), ephemeral=True)
 	# その他
 	else:
 		# Pycord特有のラップされたエラーから元のエラーを取り出す
@@ -364,7 +364,7 @@ async def on_application_command_error(
 			command=full_command_name,
 		)
 		await telemetry.record_command(build_record("internal", error_code))
-		await ctx.respond(embed=EmbedsTemplates.internal_error(error_code=error_code))
+		await ctx.respond(view=panel_view(PanelTemplates.internal_error(error_code=error_code)))
 
 
 # 接続確立時 (SonoLink のノード接続は on_ready ではなく on_connect で行う)

@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 
 BACKEND_TIMEOUT_S = 1.5
 """バックエンドごとの取得タイムアウト (秒)。Discord の 3 秒制限に収める"""
-MAX_FIELD_CHARS = 1024
-"""Embed フィールドの値の最大文字数"""
+MAX_BACKEND_TEXT_CHARS = 1024
+"""バックエンド情報の表示テキスト最大文字数 (V2 の合計 4000 文字上限に他の本文と合わせて収まる値)"""
 
 
 def _version_text(version: object) -> str:
@@ -83,8 +83,8 @@ async def _fetch_dashboard_line() -> str:
 	return f"- Dashboard: {_version_text(version)}"
 
 
-def format_backend_field(lines: list[str], limit: int = MAX_FIELD_CHARS) -> str:
-	"""取得した行を Embed フィールドの文字数上限に収まるよう切り詰める"""
+def format_backend_field(lines: list[str], limit: int = MAX_BACKEND_TEXT_CHARS) -> str:
+	"""取得した行を指定文字数に収まるよう切り詰める"""
 	text = "\n".join(lines)
 	if len(text) <= limit:
 		return text

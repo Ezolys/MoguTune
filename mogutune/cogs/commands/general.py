@@ -13,8 +13,8 @@ from mogutune import leaderboard
 from mogutune.about import collect_backend_lines, format_backend_field
 from mogutune.app import App
 from mogutune.client import client
+from mogutune.components import PanelTemplates, panel_view
 from mogutune.debug_logger import DebugLogger
-from mogutune.embeds import EmbedsTemplates
 from mogutune.quiz import quiz_session_manager
 from mogutune.quiz.results import LIST_MAX_CHARS, rank_icon, truncate_lines
 
@@ -31,37 +31,29 @@ class GeneralCommands(discord.Cog):
 	@commands.cooldown(2, 5)
 	async def ping(self, ctx: discord.ApplicationContext) -> None:
 		ping = round(client.latency * 1000)
-		await ctx.respond(embed=EmbedsTemplates.success(title="Ping", description=t("cmd.ping.result", ping)))
+		await ctx.respond(view=panel_view(PanelTemplates.success(title="Ping", description=t("cmd.ping.result", ping))))
 
 	@commands.slash_command()
 	@discord.default_permissions(send_messages=True)
 	@commands.cooldown(2, 5)
 	async def about(self, ctx: discord.ApplicationContext) -> None:
 		try:
-			embed = discord.Embed(color=discord.Colour.blue())
-			embed.set_author(name=App.NAME, icon_url=client.user.display_avatar.url)
-			embed.set_footer(text=App.COPYRIGHT)
-			embed.add_field(
-				name="Version",
-				value=f"`{App.VERSION_STRING}` (`{App.get_git_commit_hash()[0:7]}`)",
+			description = (
+				f"**Version**\n`{App.VERSION_STRING}` (`{App.get_git_commit_hash()[0:7]}`)\n\n"
+				f"**Backends**\n{format_backend_field(await collect_backend_lines(list(client.sl_client.nodes)))}\n\n"
+				"**Developer**\n"
+				f"- {App.DEVELOPER_NAME}\n"
+				f"  - [Website]({App.DEVELOPER_WEBSITE_URL})\n"
+				f"  - [Twitter]({App.DEVELOPER_TWITTER_URL})"
 			)
-			embed.add_field(
-				name="Backends",
-				value=format_backend_field(await collect_backend_lines(list(client.sl_client.nodes))),
-				inline=False,
-			)
-			embed.add_field(
-				name="Developer",
-				value=f"- {App.DEVELOPER_NAME}\n\
-  - [Website]({App.DEVELOPER_WEBSITE_URL})\n\
-  - [Twitter]({App.DEVELOPER_TWITTER_URL})",
-				inline=False,
-			)
-			await ctx.respond(embeds=[embed])
+			panel = PanelTemplates.info(title=App.NAME, description=description, icon="", colour=discord.Colour.blue())
+			panel.thumbnail_url = client.user.display_avatar.url
+			panel.footer = App.COPYRIGHT
+			await ctx.respond(view=panel_view(panel))
 		except Exception:
 			logger.error(traceback.format_exc())
 			await ctx.respond(
-				embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc()))
+				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc())))
 			)
 
 	@commands.slash_command()
@@ -80,17 +72,17 @@ class GeneralCommands(discord.Cog):
 
 			now = int(datetime.datetime.now().timestamp())
 
-			embed = EmbedsTemplates.info(
-				title=t("cmd.sessions.result.title"),
-				description=f"{t('cmd.sessions.result.last_update')}: <t:{now}:f> (<t:{now}:R>)",
-				icon="📊",
+			description = (
+				f"{t('cmd.sessions.result.last_update')}: <t:{now}:f> (<t:{now}:R>)\n\n"
+				f"**{t('cmd.sessions.result.current')}**: `{active_sessions}` / `{limit_str}`"
 			)
-			embed.add_field(name=t("cmd.sessions.result.current"), value=f"`{active_sessions}` / `{limit_str}`")
-			await ctx.respond(embed=embed)
+			await ctx.respond(
+				view=panel_view(PanelTemplates.info(title=t("cmd.sessions.result.title"), description=description, icon="📊"))
+			)
 		except Exception:
 			logger.error(traceback.format_exc())
 			await ctx.respond(
-				embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc()))
+				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc())))
 			)
 
 	async def _leaderboard_lines(self, guild: discord.Guild, entries: list[leaderboard.LeaderboardEntry]) -> list[str]:
@@ -129,10 +121,12 @@ class GeneralCommands(discord.Cog):
 			entries = await leaderboard.fetch_top(ctx.guild_id, limit)
 			if not entries:
 				await ctx.respond(
-					embed=EmbedsTemplates.info(
-						title=t("cmd.leaderboard.result.title"),
-						description=t("cmd.leaderboard.result.empty"),
-						icon="🏆",
+					view=panel_view(
+						PanelTemplates.info(
+							title=t("cmd.leaderboard.result.title"),
+							description=t("cmd.leaderboard.result.empty"),
+							icon="🏆",
+						)
 					)
 				)
 				return
@@ -141,17 +135,19 @@ class GeneralCommands(discord.Cog):
 			if omitted:
 				kept.append(t("msg.q.others", omitted))
 
-			embed = EmbedsTemplates.info(
-				title=t("cmd.leaderboard.result.title"),
-				description="\n".join(kept),
-				icon="🏆",
+			await ctx.respond(
+				view=panel_view(
+					PanelTemplates.info(
+						title=t("cmd.leaderboard.result.title"),
+						description="\n".join(kept),
+						icon="🏆",
+					)
+				)
 			)
-
-			await ctx.respond(embed=embed)
 		except Exception:
 			logger.error(traceback.format_exc())
 			await ctx.respond(
-				embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc()))
+				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc())))
 			)
 
 	@commands.slash_command()
@@ -165,30 +161,34 @@ class GeneralCommands(discord.Cog):
 			rank, entry = await leaderboard.fetch_rank(ctx.guild_id, ctx.user.id)
 			if entry is None:
 				await ctx.respond(
-					embed=EmbedsTemplates.info(
-						title=t("cmd.stats.result.title"),
-						description=t("cmd.stats.result.no_record"),
-						icon="📊",
+					view=panel_view(
+						PanelTemplates.info(
+							title=t("cmd.stats.result.title"),
+							description=t("cmd.stats.result.no_record"),
+							icon="📊",
+						)
 					),
 					ephemeral=True,
 				)
 				return
 
-			embed = EmbedsTemplates.info(title=t("cmd.stats.result.title"), icon="📊")
-			embed.add_field(name=t("cmd.stats.result.rank"), value=t("cmd.stats.result.rank_value", rank), inline=True)
-			embed.add_field(name=t("cmd.stats.result.correct"), value=f"`{entry.correct}`", inline=True)
-			embed.add_field(name=t("cmd.stats.result.questions"), value=f"`{entry.questions}`", inline=True)
-			embed.add_field(
-				name=t("cmd.stats.result.accuracy"),
-				value=f"`{leaderboard.accuracy_percent(entry.correct, entry.questions):.1f}%`",
-				inline=True,
+			description = "\n".join(
+				[
+					f"**{t('cmd.stats.result.rank')}**: {t('cmd.stats.result.rank_value', rank)}",
+					f"**{t('cmd.stats.result.correct')}**: `{entry.correct}`",
+					f"**{t('cmd.stats.result.questions')}**: `{entry.questions}`",
+					f"**{t('cmd.stats.result.accuracy')}**: `{leaderboard.accuracy_percent(entry.correct, entry.questions):.1f}%`",
+					f"**{t('cmd.stats.result.quizzes')}**: `{entry.quizzes}`",
+				]
 			)
-			embed.add_field(name=t("cmd.stats.result.quizzes"), value=f"`{entry.quizzes}`", inline=True)
-			await ctx.respond(embed=embed, ephemeral=True)
+			await ctx.respond(
+				view=panel_view(PanelTemplates.info(title=t("cmd.stats.result.title"), description=description, icon="📊")),
+				ephemeral=True,
+			)
 		except Exception:
 			logger.error(traceback.format_exc())
 			await ctx.respond(
-				embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc())),
+				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc()))),
 				ephemeral=True,
 			)
 
