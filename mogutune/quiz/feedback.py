@@ -10,7 +10,7 @@ import discord
 from pycord.localizer import t
 
 from mogutune.chorus import YTMostReplayedAPI
-from mogutune.embeds import EmbedsTemplates
+from mogutune.components import Panel, PanelTemplates, panel_container, panel_view
 
 logger = logging.getLogger(__name__)
 
@@ -68,11 +68,11 @@ def _find_track(tracks: list[FeedbackTrack], number: int) -> FeedbackTrack | Non
 async def _send_error(interaction: discord.Interaction, description: str) -> None:
 	"""エラーを ephemeral で返す (未応答なら応答、応答済みなら followup)"""
 	try:
-		embed = EmbedsTemplates.error(description=description)
+		view = panel_view(PanelTemplates.error(description=description))
 		if interaction.response.is_done():
-			await interaction.followup.send(embed=embed, ephemeral=True)
+			await interaction.followup.send(view=view, ephemeral=True)
 		else:
-			await interaction.response.send_message(embed=embed, ephemeral=True)
+			await interaction.response.send_message(view=view, ephemeral=True)
 	except Exception:
 		logger.debug("フィードバックのエラー応答送信に失敗しました", exc_info=True)
 
@@ -180,18 +180,18 @@ class QuizFeedbackModal(discord.ui.DesignerModal):
 
 			await interaction.response.defer(ephemeral=True)
 			ok = await YTMostReplayedAPI.send_feedback(payload)
-			embed = (
-				EmbedsTemplates.success(description=t("view.q.feedback.sent"))
+			panel = (
+				PanelTemplates.success(description=t("view.q.feedback.sent"))
 				if ok
-				else EmbedsTemplates.error(description=t("view.q.feedback.failed"))
+				else PanelTemplates.error(description=t("view.q.feedback.failed"))
 			)
-			await interaction.followup.send(embed=embed, ephemeral=True)
+			await interaction.followup.send(view=panel_view(panel), ephemeral=True)
 		except Exception:
 			logger.exception("フィードバック送信処理に失敗しました")
 			await _send_error(interaction, t("view.q.feedback.failed"))
 
 
-class QuizFeedbackQuestionSelectView(discord.ui.View):
+class QuizFeedbackQuestionSelectView(discord.ui.DesignerView):
 	"""26問以上の場合に問題を選ぶための一時ビュー"""
 
 	def __init__(
@@ -201,9 +201,7 @@ class QuizFeedbackQuestionSelectView(discord.ui.View):
 		guild_id: int,
 		channel_id: int | None,
 		tracks: list[FeedbackTrack],
-		**kwargs: object,
 	) -> None:
-		super().__init__(timeout=300, **kwargs)
 		self.query = query
 		self.guild_id = guild_id
 		self.channel_id = channel_id
@@ -216,38 +214,36 @@ class QuizFeedbackQuestionSelectView(discord.ui.View):
 			options=_question_options(tracks, 0),
 			min_values=1,
 			max_values=1,
-			row=0,
 		)
 		self.question_select.callback = self.question_select_callback
-		self.add_item(self.question_select)
 
 		if self.total_pages > 1:
 			self.prev_button = discord.ui.Button(style=discord.ButtonStyle.secondary, label=t("view.q.feedback.prev_button"), disabled=True)
 			self.prev_button.callback = self.prev_button_callback
-			self.page_button = discord.ui.Button(
-				style=discord.ButtonStyle.secondary,
-				label=t("view.q.feedback.page_label", str(self.page + 1), str(self.total_pages)),
-				disabled=True,
-			)
+			self.page_button = discord.ui.Button(style=discord.ButtonStyle.secondary, disabled=True)
+			self.page_button.label = t("view.q.feedback.page_label", "1", str(self.total_pages))
 			self.next_button = discord.ui.Button(style=discord.ButtonStyle.secondary, label=t("view.q.feedback.next_button"))
 			self.next_button.callback = self.next_button_callback
-			self.add_item(self.prev_button)
-			self.add_item(self.page_button)
-			self.add_item(self.next_button)
+
+		super().__init__(timeout=300)
+		self._render()
 
 	@property
-	def embed(self) -> discord.Embed:
-		"""問題選択用の埋め込みを返す"""
+	def _panel(self) -> Panel:
+		"""問題選択用のパネルを返す"""
 		description = t("view.q.feedback.select_question.description") + "\n\n" + t("view.q.feedback.privacy_notice")
-		return EmbedsTemplates.info(title=t("view.q.feedback.select_question.title"), description=description, icon="📝")
+		return PanelTemplates.info(title=t("view.q.feedback.select_question.title"), description=description, icon="📝")
 
-	def _update_page_controls(self) -> None:
-		"""ページ切り替えボタンの状態を更新する"""
-		if self.total_pages <= 1:
-			return
-		self.prev_button.disabled = self.page == 0
-		self.next_button.disabled = self.page >= self.total_pages - 1
-		self.page_button.label = t("view.q.feedback.page_label", str(self.page + 1), str(self.total_pages))
+	def _render(self) -> None:
+		"""現在ページの問題選択ビューを組み立てる"""
+		self.clear_items()
+		rows = [discord.ui.ActionRow(self.question_select)]
+		if self.total_pages > 1:
+			self.prev_button.disabled = self.page == 0
+			self.next_button.disabled = self.page >= self.total_pages - 1
+			self.page_button.label = t("view.q.feedback.page_label", str(self.page + 1), str(self.total_pages))
+			rows.append(discord.ui.ActionRow(self.prev_button, self.page_button, self.next_button))
+		self.add_item(panel_container(self._panel, controls=rows))
 
 	async def question_select_callback(self, interaction: discord.Interaction) -> None:
 		values = self.question_select.values
@@ -271,19 +267,21 @@ class QuizFeedbackQuestionSelectView(discord.ui.View):
 		)
 		await interaction.response.send_modal(modal)
 
+	async def _show_page(self, interaction: discord.Interaction) -> None:
+		"""現在ページの問題とページ操作を表示する"""
+		self.question_select.options = _question_options(self.tracks, self.page)
+		self._render()
+		try:
+			await interaction.response.edit_message(view=self)
+		except discord.errors.NotFound:
+			pass
+
 	async def prev_button_callback(self, interaction: discord.Interaction) -> None:
 		if self.page > 0:
 			self.page -= 1
-		self._update_page_view()
-		await interaction.response.edit_message(embed=self.embed, view=self)
+		await self._show_page(interaction)
 
 	async def next_button_callback(self, interaction: discord.Interaction) -> None:
 		if self.page < self.total_pages - 1:
 			self.page += 1
-		self._update_page_view()
-		await interaction.response.edit_message(embed=self.embed, view=self)
-
-	def _update_page_view(self) -> None:
-		"""現在ページの問題を Select へ反映する"""
-		self.question_select.options = _question_options(self.tracks, self.page)
-		self._update_page_controls()
+		await self._show_page(interaction)

@@ -10,9 +10,9 @@ from sonolink.models import Playlist as SonoPlaylist
 
 from mogutune import maintenance
 from mogutune.client import client
+from mogutune.components import PanelTemplates, panel_view
 from mogutune.debug_logger import DebugLogger
 from mogutune.discord_io import safe_edit, safe_send
-from mogutune.embeds import EmbedsTemplates
 from mogutune.normalizer import apply_normalization_limiter
 from mogutune.playlists import Playlist
 from mogutune.quiz.manager import quiz_session_manager
@@ -49,7 +49,7 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 	try:
 		# プレイリストのURLとプリセットどちらも指定されていない場合はエラーメッセージを返す
 		if query == "":
-			await inter.respond(embed=EmbedsTemplates.error(description=t("cmd.play.no_query")), ephemeral=True)
+			await inter.respond(view=panel_view(PanelTemplates.error(description=t("cmd.play.no_query"))), ephemeral=True)
 			return
 
 		# メンテナンスモード中はクイズを開始できない (ダッシュボードから切り替え可能)
@@ -57,9 +57,9 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		if maintenance_state["enabled"]:
 			description = maintenance_state.get("message") or t("cmd.start.maintenance_mode")
 			if isinstance(inter, discord.Message):
-				await inter.reply(embed=EmbedsTemplates.warning(description=description))
+				await inter.reply(view=panel_view(PanelTemplates.warning(description=description)))
 			else:
-				await inter.respond(embed=EmbedsTemplates.warning(description=description), ephemeral=True)
+				await inter.respond(view=panel_view(PanelTemplates.warning(description=description)), ephemeral=True)
 			return
 
 		if isinstance(inter, discord.Message):
@@ -67,7 +67,13 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		else:
 			# 準備中メッセージを送信
 			_inter = await inter.response.send_message(
-				embed=EmbedsTemplates.info(title=t("cmd.play.preparing.title"), description=t("cmd.play.preparing.description"), icon="🔳"),
+				view=panel_view(
+					PanelTemplates.info(
+						title=t("cmd.play.preparing.title"),
+						description=t("cmd.play.preparing.description"),
+						icon="🔳",
+					)
+				),
 				ephemeral=True,
 			)
 			msg = await _inter.original_message()
@@ -75,11 +81,11 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		# ユーザーがボイスチャンネルに接続しているかチェック
 		if user.voice is None:
 			# ボイスチャンネルに参加していない場合はエラー
-			await safe_edit(msg, embed=EmbedsTemplates.error(description=t("cmd.start.not_specified_voice_channel")))
+			await safe_edit(msg, view=panel_view(PanelTemplates.error(description=t("cmd.start.not_specified_voice_channel"))))
 			return
 		if not isinstance(user.voice.channel, discord.VoiceChannel):
 			# 参加しているチャンネルがボイスチャンネルではない場合はエラー
-			await safe_edit(msg, embed=EmbedsTemplates.error(description=t("cmd.start.not_specified_voice_channel")))
+			await safe_edit(msg, view=panel_view(PanelTemplates.error(description=t("cmd.start.not_specified_voice_channel"))))
 			return
 
 		voice_channel: discord.VoiceChannel = user.voice.channel
@@ -102,14 +108,16 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		if session:
 			await safe_edit(
 				msg,
-				embed=EmbedsTemplates.error(description=t("cmd.start.already_started", guild.get_channel(session.channel_id).mention)),
+				view=panel_view(
+					PanelTemplates.error(description=t("cmd.start.already_started", guild.get_channel(session.channel_id).mention))
+				),
 			)
 			return
 
 		# セッション数制限チェック
 		max_sessions = int(getenv("MAX_SESSIONS", "0"))
 		if max_sessions > 0 and len(quiz_session_manager.sessions) >= max_sessions:
-			await safe_edit(msg, embed=EmbedsTemplates.error(description=t("cmd.start.limit_reached")))
+			await safe_edit(msg, view=panel_view(PanelTemplates.error(description=t("cmd.start.limit_reached"))))
 			return
 
 		# 事前権限チェック（不足があれば詳細メッセージで中断）
@@ -118,7 +126,7 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 			if missing:
 				descs = [t(f"cmd.play.error.missing_permissions.{m}", voice_channel.mention) for m in missing]
 				description = "- " + "\n- ".join(descs)
-				await safe_edit(msg, embed=EmbedsTemplates.error(description=description))
+				await safe_edit(msg, view=panel_view(PanelTemplates.error(description=description)))
 				return
 		except Exception:
 			logger.error("事前権限チェック失敗")
@@ -141,11 +149,11 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 				desc = "- " + "\n- ".join(descs)
 			else:
 				desc = t("cmd.play.error.voice_channel_forbidden", voice_channel.mention)
-			await safe_edit(msg, embed=EmbedsTemplates.error(description=desc))
+			await safe_edit(msg, view=panel_view(PanelTemplates.error(description=desc)))
 			return
 		except discord.errors.NotFound:
 			await _leave_vc(voice_channel.guild)
-			await safe_edit(msg, embed=EmbedsTemplates.error(description=t("cmd.play.error.view_channel_missing")))
+			await safe_edit(msg, view=panel_view(PanelTemplates.error(description=t("cmd.play.error.view_channel_missing"))))
 			return
 		except TimeoutError:
 			await _leave_vc(voice_channel.guild)
@@ -164,7 +172,7 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 				desc = t("cmd.play.error.voice_channel_full", voice_channel.mention)
 			else:
 				desc = t("cmd.play.cannot_connect_voice_channel")
-			await safe_edit(msg, embed=EmbedsTemplates.error(description=desc))
+			await safe_edit(msg, view=panel_view(PanelTemplates.error(description=desc)))
 			return
 		except Exception:
 			await _leave_vc(voice_channel.guild)
@@ -173,9 +181,15 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 				and voice_channel.user_limit != 0
 				and len(voice_channel.members) >= voice_channel.user_limit
 			):
-				await safe_edit(msg, embed=EmbedsTemplates.error(description=t("cmd.play.error.voice_channel_full", voice_channel.mention)))
+				await safe_edit(
+					msg,
+					view=panel_view(PanelTemplates.error(description=t("cmd.play.error.voice_channel_full", voice_channel.mention))),
+				)
 			else:
-				await safe_edit(msg, embed=EmbedsTemplates.error(description=t("cmd.play.cannot_connect_voice_channel")))
+				await safe_edit(
+					msg,
+					view=panel_view(PanelTemplates.error(description=t("cmd.play.cannot_connect_voice_channel"))),
+				)
 			return
 
 		# ピークリミッターを適用する (失敗してもログのみでクイズは続行する)
@@ -190,7 +204,7 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 			preset = Playlist.from_doc(await storage.get_playlist(preset_id, guild.id))
 			if preset is None:
 				await _leave_vc(voice_channel.guild)
-				await safe_edit(msg, embed=EmbedsTemplates.error(description=t("cmd.play.playlist_not_found")))
+				await safe_edit(msg, view=panel_view(PanelTemplates.error(description=t("cmd.play.playlist_not_found"))))
 				return
 			query = preset.url
 
@@ -202,9 +216,11 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 			await _leave_vc(voice_channel.guild)
 			await safe_edit(
 				msg,
-				embed=EmbedsTemplates.internal_error(
-					description=t("cmd.play.tracks_fetch_error"),
-					error_code=await DebugLogger.report_internal_error(traceback.format_exc()),
+				view=panel_view(
+					PanelTemplates.internal_error(
+						description=t("cmd.play.tracks_fetch_error"),
+						error_code=await DebugLogger.report_internal_error(traceback.format_exc()),
+					)
 				),
 			)
 			return
@@ -212,12 +228,12 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		# プレイリスト (楽曲) が見つからない場合
 		if not playlist_result:
 			await _leave_vc(voice_channel.guild)
-			await safe_edit(msg, embed=EmbedsTemplates.error(description=t("cmd.play.no_tracks_found")))
+			await safe_edit(msg, view=panel_view(PanelTemplates.error(description=t("cmd.play.no_tracks_found"))))
 			return
 		# 指定されたクエリーがプレイリストではない場合
 		if not isinstance(playlist_result, SonoPlaylist):
 			await _leave_vc(voice_channel.guild)
-			await safe_edit(msg, embed=EmbedsTemplates.error(description=t("cmd.play.not_a_playlist_url")))
+			await safe_edit(msg, view=panel_view(PanelTemplates.error(description=t("cmd.play.not_a_playlist_url"))))
 			return
 
 		tracks = TrackCollection(
@@ -244,10 +260,12 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		# クイズ準備完了メッセージ送信
 		await safe_edit(
 			msg,
-			embed=EmbedsTemplates.info(
-				title=t("cmd.play.preparing_complete.title"),
-				description=t("cmd.play.preparing_complete.description", voice_channel.mention),
-				icon="☑️",
+			view=panel_view(
+				PanelTemplates.info(
+					title=t("cmd.play.preparing_complete.title"),
+					description=t("cmd.play.preparing_complete.description", voice_channel.mention),
+					icon="☑️",
+				)
 			),
 		)
 		# クイズ開始
@@ -255,7 +273,7 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 
 		# 内部エラー
 		if isinstance(play_result, str):
-			await safe_edit(msg, embed=EmbedsTemplates.internal_error(error_code=play_result))
+			await safe_edit(msg, view=panel_view(PanelTemplates.internal_error(error_code=play_result)))
 
 		# クイズセッションを終了する
 		await quiz_session_manager.end_session(session.guild_id)
@@ -281,6 +299,6 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 			if inter.channel is not None and not isinstance(
 				inter.channel, (discord.CategoryChannel, discord.ForumChannel, discord.MediaChannel)
 			):
-				await safe_send(inter.channel, embed=EmbedsTemplates.internal_error(error_code=err_code))
+				await safe_send(inter.channel, view=panel_view(PanelTemplates.internal_error(error_code=err_code)))
 		except Exception:
 			logger.exception("Internal Error Message Send Failed")

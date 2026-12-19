@@ -10,7 +10,6 @@ from os import getenv
 
 import discord
 import sonolink
-from discord.utils import MISSING
 from mogutune_core import Mode, answers, ranking, trackpool
 from mogutune_core.models import is_same_track
 from mogutune_core.progression import VoteProgression
@@ -21,17 +20,23 @@ from sonolink.models import Playable as SonoPlayable
 from mogutune import leaderboard, normalizer, telemetry
 from mogutune.chorus import YTMostReplayedAPI
 from mogutune.client import client
+from mogutune.components import (
+	Panel,
+	PanelTemplates,
+	panel_container,
+	panel_view,
+	text_display_length,
+)
 from mogutune.debug_logger import DebugLogger
-from mogutune.embeds import EmbedsTemplates
 from mogutune.quiz.feedback import FeedbackTrack
 from mogutune.quiz.message_writer import QuizMessageWriter
 from mogutune.quiz.permissions import check_voice_permissions
 from mogutune.quiz.player import QuizPlayer
 from mogutune.quiz.results import (
-	EMBED_DESCRIPTION_MAX,
 	LIST_MAX_CHARS,
 	MARGIN,
 	RANK_ICONS,
+	TEXT_DISPLAY_MAX,
 	USER_LINE_MIN_WIDTH,
 	paginate_lines,
 	rank_icon,
@@ -186,6 +191,8 @@ class QuizSession:
 	"""リプレイ終了後の自動進行タスク"""
 	q_writer: QuizMessageWriter | None = field(default=None, repr=False, compare=False)
 	"""q_msg の表示を直列に更新するライター"""
+	q_view: discord.ui.DesignerView | None = field(default=None, repr=False, compare=False)
+	"""q_msg の表示を担う永続ビュー"""
 	_footer_tasks: set[asyncio.Task] = field(default_factory=set, repr=False, compare=False)
 	"""サビ解析状況フッターの後追い更新タスクの参照保持 (GC による中断を防ぐ)"""
 	_sfx_tasks: set[asyncio.Task] = field(default_factory=set, repr=False, compare=False)
@@ -416,15 +423,15 @@ class QuizSession:
 		return title
 
 	@staticmethod
-	def set_track_artwork(embed: discord.Embed, track: SonoPlayable | None) -> discord.Embed:
-		"""トラックのジャケット画像を埋め込みへ設定する"""
+	def set_track_artwork(panel: Panel, track: SonoPlayable | None) -> Panel:
+		"""トラックのジャケット画像をパネルのサムネイルへ設定する"""
 		if track is not None and track.artwork is not None:
-			embed.set_image(url=track.artwork)
-		return embed
+			panel.thumbnail_url = track.artwork
+		return panel
 
 	@staticmethod
-	def set_footer_track_info(embed: discord.Embed, track: SonoPlayable | None, analysis: bool | None = None) -> discord.Embed:
-		"""トラックの追加情報を埋め込みのフッターへ設定する (analysis が None 以外ならサビ解析状況も追記する)"""
+	def set_footer_track_info(panel: Panel, track: SonoPlayable | None, analysis: bool | None = None) -> Panel:
+		"""トラックの追加情報をパネルのフッターへ設定する (analysis が None 以外ならサビ解析状況も追記する)"""
 		if track is not None:
 			text = ""
 			if track.isrc is not None:
@@ -432,12 +439,12 @@ class QuizSession:
 			text += f"Source: {track.author} via {track.source_name}"
 			if analysis is not None:
 				text += "\n" + t("msg.q.footer.analysis_done" if analysis else "msg.q.footer.analysis_pending")
-			embed.set_footer(text=text)
-		return embed
+			panel.footer = text
+		return panel
 
-	def _question_embed(self) -> discord.Embed:
-		"""問題表示用の埋め込みを生成する"""
-		return EmbedsTemplates.info(
+	def _question_panel(self) -> Panel:
+		"""問題表示用のパネルを生成する"""
+		return PanelTemplates.info(
 			title=t("msg.q.start.title", str(self.current_q_number)),
 			description=t("msg.q.start.description"),
 			icon="❔",
@@ -480,42 +487,46 @@ class QuizSession:
 		return lines
 
 	@staticmethod
-	def _feedback_notice_embed() -> discord.Embed:
-		"""フィードバック案内用の埋め込みを生成する"""
-		return EmbedsTemplates.info(
+	def _feedback_notice_panel() -> Panel:
+		"""フィードバック案内用のパネルを生成する"""
+		return PanelTemplates.info(
 			title=t("msg.q.end.feedback.title"),
 			description=t("msg.q.end.feedback.description"),
 			icon="📝",
 			colour=discord.Colour.from_rgb(230, 126, 34),
 		)
 
-	def _end_embeds(self, ranking_text: str, question_lines: list[str]) -> list[discord.Embed]:
+	def _end_panels(self, ranking_text: str, question_lines: list[str]) -> list[Panel]:
 		"""終了メッセージのページ一覧を生成する (問題が無い場合は1ページのみ)"""
 		base = t("msg.q.end.description", ranking_text)
 		if not question_lines:
-			return [EmbedsTemplates.info(title=t("msg.q.end.title"), description=base, icon="🏁")]
+			return [PanelTemplates.info(title=t("msg.q.end.title"), description=base, icon="🏁")]
 
 		header = base + "\n\n" + t("msg.q.end.questions.title") + "\n"
-		budget = max(EMBED_DESCRIPTION_MAX - len(header) - MARGIN, 256)
+		feedback_len = text_display_length([panel_container(self._feedback_notice_panel()).to_component_dict()])
+		page_overhead = len(f"## 🏁 {t('msg.q.end.title')}") + 2
+		budget = max(TEXT_DISPLAY_MAX - feedback_len - page_overhead - MARGIN - len(header), 256)
 		return [
-			EmbedsTemplates.info(title=t("msg.q.end.title"), description=header + page, icon="🏁")
+			PanelTemplates.info(title=t("msg.q.end.title"), description=header + page, icon="🏁")
 			for page in paginate_lines(question_lines, budget)
 		]
 
-	def _set_q_msg_state(self, embed: discord.Embed, view: discord.ui.View | None = MISSING) -> None:
+	def _set_q_msg_state(self, panel: Panel, *, show_controls: bool | None = None, reset_controls: bool = False) -> None:
 		"""q_msg の表示状態を更新する (実際の編集はライターが直列に行う)"""
-		if self.q_writer is None:
-			logger.warning("q_msg のライターが未初期化のため表示状態の更新をスキップします")
+		if self.q_writer is None or self.q_view is None:
+			logger.warning("q_msg のライターまたはビューが未初期化のため表示状態の更新をスキップします")
 			return
-		self.q_writer.set_state(embed, view=view)
+		self.q_view.update_panel(panel, show_controls=show_controls, reset_controls=reset_controls)
+		self.q_writer.set_state(self.q_view)
 
 	def _close_q_writer(self) -> None:
 		"""q_msg のライターを停止する"""
 		if self.q_writer is not None:
 			self.q_writer.close()
 			self.q_writer = None
+		self.q_view = None
 
-	async def announce_result_with_next(self, embed: discord.Embed) -> None:
+	async def announce_result_with_next(self, panel: Panel) -> None:
 		"""解答結果を q_msg に表示し、「次の問題へ」ボタンを別メッセージで送信する
 
 		結果表示の編集がDiscord側で巻き戻っても進行できなくならないよう、進行ボタンは
@@ -529,7 +540,7 @@ class QuizSession:
 		# 早押しを検知できるよう、ボタン送信前に次ボタン待ちの状態にする
 		self.expect_user_next = True
 		# 結果表示からはボタンを外す (古いボタンが巻き戻っても _try_advance_resolved で復帰できる)
-		self._set_q_msg_state(embed, view=None)
+		self._set_q_msg_state(panel, show_controls=False)
 
 		next_msg = await self._send_to_vc(view=QuizNextQButtonView(self.guild_id, disabled=False))
 		if next_msg is None:
@@ -576,7 +587,7 @@ class QuizSession:
 			try:
 				tc = self._get_text_channel()
 				if tc is not None:
-					await tc.send(embed=EmbedsTemplates.error(description=t("cmd.play.error.send_forbidden_fallback")))
+					await tc.send(view=panel_view(PanelTemplates.error(description=t("cmd.play.error.send_forbidden_fallback"))))
 			except Exception:
 				logger.error("フォールバック通知送信失敗")
 				logger.error(traceback.format_exc())
@@ -588,7 +599,7 @@ class QuizSession:
 				err_code = await DebugLogger.report_internal_error(traceback.format_exc())
 				tc = self._get_text_channel()
 				if tc is not None:
-					await tc.send(embed=EmbedsTemplates.internal_error(error_code=err_code))
+					await tc.send(view=panel_view(PanelTemplates.internal_error(error_code=err_code)))
 			except Exception:
 				logger.error("内部エラー報告送信失敗")
 				logger.error(traceback.format_exc())
@@ -629,8 +640,8 @@ class QuizSession:
 
 		try:
 			if self.voice_channel is not None:
-				_embed = self.set_track_artwork(
-					EmbedsTemplates.warning(
+				_panel = self.set_track_artwork(
+					PanelTemplates.warning(
 						title=t("msg.q.playback_exception_skip.title"),
 						description=t(
 							"msg.q.playback_exception_skip.description",
@@ -641,7 +652,7 @@ class QuizSession:
 					),
 					track,
 				)
-				msg = await self._send_to_vc(embed=_embed)
+				msg = await self._send_to_vc(view=panel_view(_panel))
 				if msg is not None:
 					self.next_cleanup_messages.append(msg)
 			if self.playing:
@@ -660,20 +671,20 @@ class QuizSession:
 		self.q_wait_seconds = 4
 
 		_title = self.format_track_title(track, with_author=True)
-		_embed = self.set_track_artwork(
-			EmbedsTemplates.info(
+		_panel = self.set_track_artwork(
+			PanelTemplates.info(
 				title=t("msg.q.timeout.title"),
 				description=t("msg.q.timeout.description", _title, track.uri or self.query),
 				icon="⏰",
 			),
 			track,
 		)
-		_embed = self.set_footer_track_info(_embed, track)
+		_panel = self.set_footer_track_info(_panel, track)
 
 		# 結果表示と次の問題へボタンを送信する (早期に押された場合はリプレイをスキップする)
-		await self.announce_result_with_next(_embed)
+		await self.announce_result_with_next(_panel)
 		# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
-		self.schedule_analysis_footer(_embed, track)
+		self.schedule_analysis_footer(_panel, track)
 
 		# ボタンが既に押されて進行要求済み (NEXT 設定済み) の場合はリプレイを再生しない
 		if self.NEXT.is_set():
@@ -932,8 +943,8 @@ class QuizSession:
 				return analyzed
 		return None
 
-	def schedule_analysis_footer(self, embed: discord.Embed, track: SonoPlayable | None) -> None:
-		"""サビ解析状況をフッターへ後追いで追記する (embed の先行表示を待たせない)"""
+	def schedule_analysis_footer(self, panel: Panel, track: SonoPlayable | None) -> None:
+		"""サビ解析状況をフッターへ後追いで追記する (パネルの先行表示を待たせない)"""
 		q_number = self.current_q_number
 
 		async def _append() -> None:
@@ -941,7 +952,7 @@ class QuizSession:
 				analysis = await self.analysis_flag(track)
 				if analysis is None or self.current_q_number != q_number or not self.playing:
 					return
-				self._set_q_msg_state(self.set_footer_track_info(embed.copy(), track, analysis), view=None)
+				self._set_q_msg_state(self.set_footer_track_info(panel.copy(), track, analysis), show_controls=False)
 			except Exception:
 				logger.debug("解析状況フッターの後追い更新に失敗しました", exc_info=True)
 
@@ -1060,7 +1071,7 @@ class QuizSession:
 				try:
 					tc = self._get_text_channel()
 					if tc is not None:
-						await tc.send(embed=EmbedsTemplates.error(description=t("cmd.play.error.view_channel_missing")))
+						await tc.send(view=panel_view(PanelTemplates.error(description=t("cmd.play.error.view_channel_missing"))))
 				except Exception:
 					logger.error("view_channel_missing 通知失敗")
 					logger.error(traceback.format_exc())
@@ -1069,7 +1080,7 @@ class QuizSession:
 				try:
 					tc = self._get_text_channel()
 					if tc is not None:
-						await tc.send(embed=EmbedsTemplates.error(description=t("cmd.play.error.view_channel_missing")))
+						await tc.send(view=panel_view(PanelTemplates.error(description=t("cmd.play.error.view_channel_missing"))))
 				except Exception:
 					logger.error("view_channel_missing 通知失敗")
 					logger.error(traceback.format_exc())
@@ -1091,7 +1102,7 @@ class QuizSession:
 					try:
 						tc = self._get_text_channel()
 						if tc is not None:
-							await tc.send(embed=EmbedsTemplates.error(description=description))
+							await tc.send(view=panel_view(PanelTemplates.error(description=description)))
 						else:
 							logger.warning("送信権限不足だがフォールバック先なし: %s", description)
 					except Exception:
@@ -1119,7 +1130,7 @@ class QuizSession:
 
 			# 楽曲数が2曲未満の場合はエラーメッセージを返す
 			if pool_error is trackpool.PoolError.TOO_FEW_TRACKS:
-				await self._send_to_vc(embed=EmbedsTemplates.error(description=t("msg.q.init.must_be_at_least_two_songs")))
+				await self._send_to_vc(view=panel_view(PanelTemplates.error(description=t("msg.q.init.must_be_at_least_two_songs"))))
 				# 終了
 				self.playing = False
 				self.reset()
@@ -1128,7 +1139,7 @@ class QuizSession:
 			# 有効なトラック数が問題数 (および選択肢生成に必要な最小数) よりも少ない場合はエラーメッセージを返す
 			if pool_error is trackpool.PoolError.NOT_ENOUGH_TRACKS:
 				await self._send_to_vc(
-					embed=EmbedsTemplates.error(description=t("msg.q.init.not_enough_song", len(self.q_original_tracks), q_count))
+					view=panel_view(PanelTemplates.error(description=t("msg.q.init.not_enough_song", len(self.q_original_tracks), q_count)))
 				)
 				# 終了
 				self.playing = False
@@ -1186,19 +1197,33 @@ class QuizSession:
 			else:
 				playlist_title = playlist_title_prefix + ": **" + tracks.name + "**"
 
-			# プレイヤー一覧の表示上限 (残りの記述と準備完了の案内が埋め込みの上限に収まるようにする)
-			player_budget = (
-				EMBED_DESCRIPTION_MAX
-				- len(t("msg.q.init.description", playlist_title, q_count, ""))
-				- len("\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}")))
-				- MARGIN
+			# プレイヤー一覧の表示上限 (開始・解析パネルの合計が V2 の文字数上限に収まるようにする)
+			ready_hint = "\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}"))
+			info_heading_len = len(f"## ▶️ {t('msg.q.init.title')}")
+			analysis_title = t("msg.q.init.analysis_title")
+			analysis_heading_len = max(len(f"## {icon} {analysis_title}") for icon in ("✅", "⏳", "⚠️"))
+			analysis_note = "\n\n" + t("msg.q.init.analysis_note")
+			analysis_desc_max = max(
+				len(t("msg.q.init.analysis_complete", 9999, 9999)),
+				len(t("msg.q.init.analysis_progress", 9999, 9999)) + len(analysis_note),
+				len(t("msg.q.init.analysis_fetching")) + len(analysis_note),
+				len(t("msg.q.init.analysis_unavailable")) + len(analysis_note),
 			)
+			lufs_reserve = len("\n\n" + t("msg.q.init.lufs_progress", 9999, 9999))
+			fixed_text_budget = (
+				info_heading_len
+				+ 2
+				+ len(t("msg.q.init.description", playlist_title, q_count, ""))
+				+ len(ready_hint)
+				+ lufs_reserve
+				+ analysis_heading_len
+				+ 2
+				+ analysis_desc_max
+			)
+			player_budget = max(TEXT_DISPLAY_MAX - fixed_text_budget - MARGIN, 0)
 
 			logger.debug("- プレイヤー一覧生成")
 			player_list_text = await self._player_list_text(player_budget)
-
-			# 準備完了の案内行を追記 (ループ内の毎問更新では元の description に戻る)
-			ready_hint = "\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}"))
 
 			# 開始メッセージの表示状態 (サビ解析の進捗行 / 解析完了フラグ / 取得失敗回数 / ラウドネス解析の進捗行 / プレイヤー一覧)
 			ui_state: dict[str, str | bool | int] = {
@@ -1210,11 +1235,11 @@ class QuizSession:
 			}
 			edit_lock = asyncio.Lock()
 
-			def _render_embeds() -> list[discord.Embed]:
+			def _render_panels() -> list[Panel]:
 				desc = t("msg.q.init.description", playlist_title, q_count, str(ui_state["players"])) + ready_hint
 				if ui_state["lufs"]:
 					desc += "\n\n" + str(ui_state["lufs"])
-				info_embed = EmbedsTemplates.info(
+				info_panel = PanelTemplates.info(
 					title=t("msg.q.init.title"),
 					description=desc,
 					icon="▶️",
@@ -1231,20 +1256,23 @@ class QuizSession:
 				else:
 					analysis_icon = "⏳"
 					analysis = t("msg.q.init.analysis_fetching") + "\n\n" + t("msg.q.init.analysis_note")
-				analysis_embed = EmbedsTemplates.info(
+				analysis_panel = PanelTemplates.info(
 					title=t("msg.q.init.analysis_title"),
 					description=analysis,
 					icon=analysis_icon,
 					colour=discord.Colour.from_rgb(155, 89, 182),
 				)
-				return [info_embed, analysis_embed]
+				return [info_panel, analysis_panel]
 
-			async def _edit(view: discord.ui.View | None = MISSING) -> None:
+			start_view = QuizReadyButtonView(self.guild_id, _render_panels())
+
+			async def _edit(*, show_controls: bool | None = None) -> None:
 				async with edit_lock:
-					await start_msg.edit(embeds=_render_embeds(), view=view)
+					start_view.update_panels(_render_panels(), show_controls=show_controls)
+					await start_msg.edit(view=start_view)
 
 			# クイズ開始メッセージを送信 (準備完了ボタン付き)
-			start_msg = await self._send_to_vc(embeds=_render_embeds(), view=QuizReadyButtonView(self.guild_id))
+			start_msg = await self._send_to_vc(view=start_view)
 			if start_msg is None:
 				self.playing = False
 				self.reset()
@@ -1274,10 +1302,12 @@ class QuizSession:
 					except discord.errors.HTTPException:
 						logger.exception("準備完了メッセージの削除に失敗しました")
 					await self._send_to_vc(
-						embed=EmbedsTemplates.warning(
-							title=t("msg.q.ready_timeout.title"),
-							description=t("msg.q.ready_timeout.description"),
-							icon="⏹️",
+						view=panel_view(
+							PanelTemplates.warning(
+								title=t("msg.q.ready_timeout.title"),
+								description=t("msg.q.ready_timeout.description"),
+								icon="⏹️",
+							)
 						)
 					)
 					self.playing = False
@@ -1306,7 +1336,7 @@ class QuizSession:
 
 			# 準備完了成立後は start_msg から準備完了ボタンを外す
 			try:
-				await _edit(view=None)
+				await _edit(show_controls=False)
 			except discord.errors.NotFound:
 				pass
 
@@ -1344,10 +1374,8 @@ class QuizSession:
 				# タイトルを更新 (結果表示から問題表示へ戻す際に解答/スキップボタンを復元する)
 				# 最初の問題はプレースホルダを経由せず、最終状態のまま送信する (送信直後の編集を避ける)
 				if self.q_msg is None:
-					sent = await self._send_to_vc(
-						embed=self._question_embed(),
-						view=QuizAnswerButtonView(self.guild_id),
-					)
+					q_view = QuizAnswerButtonView(self.guild_id, self._question_panel())
+					sent = await self._send_to_vc(view=q_view)
 					if sent is None:
 						try:
 							await start_msg.delete()
@@ -1357,9 +1385,10 @@ class QuizSession:
 						self.reset()
 						return False
 					self.q_msg = sent
+					self.q_view = q_view
 					self.q_writer = QuizMessageWriter(sent, guild_id=self.guild_id, label=f"q_msg (guild={self.guild_id})")
 				else:
-					self._set_q_msg_state(self._question_embed(), view=QuizAnswerButtonView(self.guild_id))
+					self._set_q_msg_state(self._question_panel(), show_controls=True, reset_controls=True)
 
 				# SFX
 				await self.play_sfx(SFX.Q)
@@ -1429,8 +1458,8 @@ class QuizSession:
 				ranking_text = "\n".join(kept_ranking)
 
 				# 問題ごとの正解者をページ分割して終了メッセージで送信する
-				embeds = self._end_embeds(ranking_text, await self._question_result_lines())
-				feedback_notice = self._feedback_notice_embed()
+				panels = self._end_panels(ranking_text, await self._question_result_lines())
+				feedback_notice = self._feedback_notice_panel()
 				_feedback_q_tracks = list(self.q_tracks or [])
 				try:
 					_resolved_video_ids = await asyncio.wait_for(
@@ -1459,13 +1488,13 @@ class QuizSession:
 				view = QuizEndView(
 					self.query,
 					q_count,
-					embeds,
+					panels,
 					feedback_notice=feedback_notice,
 					feedback_tracks=feedback_tracks,
 					guild_id=self.guild_id,
 					channel_id=self.channel_id,
 				)  # 再度プレイ + ページ送り + フィードバック
-				await self._send_to_vc(embeds=[embeds[0], feedback_notice], view=view)
+				await self._send_to_vc(view=view)
 			except Exception:
 				logger.error("- 終了メッセージ送信/ランキング生成エラー")
 				logger.error(traceback.format_exc())
@@ -1531,13 +1560,15 @@ class QuizSession:
 		logger.debug(f"解答開始: {user_id}")
 		if self.pl is None:
 			await interaction.followup.send(
-				embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error("Session.player is None")),
+				view=panel_view(
+					PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error("Session.player is None"))
+				),
 				ephemeral=True,
 			)
 			return
 		if self.guild is None:
 			await interaction.followup.send(
-				embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error("Session.guild is None")),
+				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error("Session.guild is None"))),
 				ephemeral=True,
 			)
 			return
@@ -1556,8 +1587,10 @@ class QuizSession:
 		# 再生中ではない場合
 		if result is answers.RaiseHandError.NOT_PLAYING:
 			await interaction.followup.send(
-				embed=EmbedsTemplates.warning(
-					description=t("msg.q.answering.not_playing.description"),
+				view=panel_view(
+					PanelTemplates.warning(
+						description=t("msg.q.answering.not_playing.description"),
+					)
 				),
 				ephemeral=True,
 				delete_after=2,
@@ -1570,10 +1603,12 @@ class QuizSession:
 			pn = mb.mention if mb is not None else str(self.answering_player.id)
 			# 既に解答中のプレイヤーがいる場合はエラーメッセージを送信する
 			await interaction.followup.send(
-				embed=EmbedsTemplates.warning(
-					title=t("msg.q.answering.title"),
-					description=t("msg.q.answering.already.description", pn, answer_time_sec),
-					icon="⚠️",
+				view=panel_view(
+					PanelTemplates.warning(
+						title=t("msg.q.answering.title"),
+						description=t("msg.q.answering.already.description", pn, answer_time_sec),
+						icon="⚠️",
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -1583,8 +1618,10 @@ class QuizSession:
 		if result is answers.RaiseHandError.CANNOT_ANSWER:
 			# 解答ができない状態の場合はエラーメッセージを送信する
 			await interaction.respond(
-				embed=EmbedsTemplates.warning(
-					description=t("view.q.answer_button.cannot_answered"),
+				view=panel_view(
+					PanelTemplates.warning(
+						description=t("view.q.answer_button.cannot_answered"),
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -1594,7 +1631,7 @@ class QuizSession:
 		if result is answers.RaiseHandError.NOT_JOINED:
 			# クイズに参加していないユーザーがクリックした場合はエラーメッセージを返す
 			await interaction.followup.send(
-				embed=EmbedsTemplates.error(description=t("view.q.answer_button.not_joined")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.answer_button.not_joined"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -1603,7 +1640,7 @@ class QuizSession:
 		if result is answers.RaiseHandError.MISS:
 			# お手つき中のプレイヤーをはじく (プレイヤー数一人の場合ははじかない)
 			await interaction.followup.send(
-				embed=EmbedsTemplates.error(description=t("view.q.answer_button.miss")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.answer_button.miss"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -1632,9 +1669,9 @@ class QuizSession:
 		# 全プレイヤーの不正解フラグをリセット
 		self.refresh()
 
-		# 解答中メッセージを表示する (解答ボタン付きメッセージの埋め込みを更新)
+		# 解答中メッセージを表示する (解答ボタン付きメッセージのパネルを更新)
 		self._set_q_msg_state(
-			EmbedsTemplates.info(
+			PanelTemplates.info(
 				title=t("msg.q.answering.title"),
 				description=t(
 					"msg.q.answering.description",
@@ -1658,7 +1695,6 @@ class QuizSession:
 		# 解答の選択肢セレクターを送信する
 		settings = await guild_settings_manager.get(self.guild_id)
 		select_msg = await interaction.followup.send(
-			embed=EmbedsTemplates.info(title=t("msg.q.answer.title"), description=t("msg.q.answer.description"), icon="🗨️"),
 			view=QuizAnswerSelectView(self.guild_id, await self.get_answer_tracks(), with_author=settings.artist_in_answers),
 			ephemeral=True,
 			wait=True,
@@ -1676,7 +1712,7 @@ class QuizSession:
 				self._record_wrong_attempt(self.answering_player.id, "answer_timeout")
 				# 解答時間切れを全員に表示する
 				self._set_q_msg_state(
-					EmbedsTemplates.error(
+					PanelTemplates.error(
 						title=t("msg.q.answering.timeout.title"),
 						description=t("msg.q.answering.timeout.description", pn),
 						icon="⌛",
@@ -1724,9 +1760,9 @@ class QuizSession:
 					await self.pl.seek(resume_position)
 					await self.pl.resume()
 
-		# 解答中メッセージを問題表示に戻す (正解時は正解 embed と次ボタンを維持する)
+		# 解答中メッセージを問題表示に戻す (正解時は正解パネルと次ボタンを維持する)
 		if self.can_answered:
-			self._set_q_msg_state(self._question_embed())
+			self._set_q_msg_state(self._question_panel())
 
 		# 部品を有効化
 		# if interaction.view is not None:

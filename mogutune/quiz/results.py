@@ -2,8 +2,10 @@
 
 """クイズ結果表示の整形 (文字数制限・ページネーション)"""
 
-EMBED_DESCRIPTION_MAX = 4096
-"""埋め込み description の最大文字数 (Discord 制限)"""
+from mogutune.components import MAX_TEXT_DISPLAY_CHARS
+
+TEXT_DISPLAY_MAX = MAX_TEXT_DISPLAY_CHARS
+"""1メッセージ内の全 TextDisplay の合計最大文字数 (Discord 制限)"""
 
 USERNAME_MAX = 32
 """Discord のユーザー名・表示名の最大文字数"""
@@ -15,7 +17,7 @@ USER_LINE_MIN_WIDTH = USERNAME_MAX + USER_LINE_OVERHEAD
 """ユーザー行の見積り幅 (メンションが表示名として展開された場合の最大幅)"""
 
 MARGIN = 64
-"""埋め込みの上限に達しないための安全マージン"""
+"""V2 の文字数上限に達しないための安全マージン"""
 
 LIST_MAX_CHARS = 1024
 """ランキング・リーダーボードなど一覧表示の最大文字数"""
@@ -68,6 +70,9 @@ def paginate_lines(lines: list[str], max_chars: int) -> list[str]:
 
 
 if __name__ == "__main__":
+	# V2 文字数上限
+	assert TEXT_DISPLAY_MAX == MAX_TEXT_DISPLAY_CHARS  # noqa: S101
+
 	# truncate_lines の自己チェック
 	assert truncate_lines([], 100) == ([], 0)  # noqa: S101
 	# 10文字の行は "10 + 1 + 10 + 1 + 10 = 32" まで3行、4行目は 43 で超過

@@ -1,3 +1,7 @@
+# Copyright (c) 2026 Milkeyyy
+
+from __future__ import annotations
+
 import asyncio
 import logging
 
@@ -7,8 +11,8 @@ from pycord.localizer import t
 from sonolink.models import Playable as SonoPlayable
 
 from mogutune.chorus import YTMostReplayedAPI
+from mogutune.components import Panel, PanelTemplates, panel_container, panel_view
 from mogutune.debug_logger import DebugLogger
-from mogutune.embeds import EmbedsTemplates
 from mogutune.quiz.feedback import (
 	FEEDBACK_DIRECT_MAX,
 	FeedbackTrack,
@@ -38,7 +42,7 @@ async def _try_advance_resolved(session: QuizSession, interaction: discord.Inter
 	if session.progression_mode is Mode.VOTE:
 		if not session.roster.is_joined(user_id):
 			await interaction.respond(
-				embed=EmbedsTemplates.error(description=t("view.q.next_q_button.not_joined")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.next_q_button.not_joined"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -46,8 +50,10 @@ async def _try_advance_resolved(session: QuizSession, interaction: discord.Inter
 		vote_progression = session.vote_progression
 		if vote_progression is None:
 			await interaction.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=await DebugLogger.report_internal_error("advance_resolved: vote_progression is None")
+				view=panel_view(
+					PanelTemplates.internal_error(
+						error_code=await DebugLogger.report_internal_error("advance_resolved: vote_progression is None")
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -58,10 +64,12 @@ async def _try_advance_resolved(session: QuizSession, interaction: discord.Inter
 		if not vote_progression.should_advance(Action.NEXT, players):
 			votes = vote_progression.votes(Action.NEXT)
 			await interaction.respond(
-				embed=EmbedsTemplates.info(
-					title=t("view.q.next_q_button.label.next"),
-					description=f"({votes}/{players})",
-					icon="⏭️",
+				view=panel_view(
+					PanelTemplates.info(
+						title=t("view.q.next_q_button.label.next"),
+						description=f"({votes}/{players})",
+						icon="⏭️",
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -74,7 +82,7 @@ async def _try_advance_resolved(session: QuizSession, interaction: discord.Inter
 	# 主催者モード: 次ボタンと同じく主催者のみが進められる
 	if session.owner is not None and session.owner.id != user_id:
 		await interaction.respond(
-			embed=EmbedsTemplates.error(description=t("view.q.next_q_button.do_not_have_permission")),
+			view=panel_view(PanelTemplates.error(description=t("view.q.next_q_button.do_not_have_permission"))),
 			ephemeral=True,
 			delete_after=3,
 		)
@@ -85,93 +93,128 @@ async def _try_advance_resolved(session: QuizSession, interaction: discord.Inter
 	return True
 
 
-class QuizReplayButtonView(discord.ui.View):
-	def __init__(self, query: str, q_count: int, *args, **kwargs) -> None:
-		super().__init__(timeout=None, *args, **kwargs)
+async def _replay_from_view(view: QuizReplayButtonView | QuizEndView, interaction: discord.Interaction) -> None:
+	"""リプレイボタンの共通処理"""
+	from mogutune.quiz.prepare import prepare_play  # noqa: PLC0415
 
+	logger.debug("リプレイボタンクリック")
+
+	# ユーザー&ギルドのチェック
+	if interaction.user is None:
+		await interaction.respond(
+			view=panel_view(
+				PanelTemplates.internal_error(
+					error_code=await DebugLogger.report_internal_error(f"{view.__class__.__name__} interaction.user is None")
+				)
+			)
+		)
+		return
+	if not isinstance(interaction.user, discord.Member):
+		await interaction.respond(
+			view=panel_view(
+				PanelTemplates.internal_error(
+					error_code=await DebugLogger.report_internal_error(f"{view.__class__.__name__} interaction.user is not a Member")
+				)
+			)
+		)
+		return
+	if interaction.guild is None:
+		await interaction.respond(
+			view=panel_view(
+				PanelTemplates.internal_error(
+					error_code=await DebugLogger.report_internal_error(f"{view.__class__.__name__} interaction.guild is None")
+				)
+			)
+		)
+		return
+
+	# クイズを開始する
+	await prepare_play(interaction, interaction.user, interaction.guild, view.query, q_count=view.q_count)
+
+
+class QuizReplayButtonView(discord.ui.DesignerView):
+	def __init__(self, query: str, q_count: int) -> None:
 		self.query = query
 		self.q_count = q_count
 
 		self.replay_button = discord.ui.Button(style=discord.ButtonStyle.primary, label=t("view.q.replay_button.label"), emoji="🔁")
 		self.replay_button.callback = self.replay_button_callback
-		self.add_item(self.replay_button)
+		super().__init__(panel_container(Panel(), controls=[discord.ui.ActionRow(self.replay_button)]), timeout=None)
 
 	async def replay_button_callback(self, interaction: discord.Interaction) -> None:
-		from mogutune.quiz.prepare import prepare_play  # noqa: PLC0415
-
-		logger.debug("リプレイボタンクリック")
-
-		# ユーザー&ギルドのチェック
-		if interaction.user is None:
-			await interaction.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=await DebugLogger.report_internal_error(f"{__class__.__name__} interaction.user is None")
-				)
-			)
-			return
-		if not isinstance(interaction.user, discord.Member):
-			await interaction.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=await DebugLogger.report_internal_error(f"{__class__.__name__} interaction.user is not a Member")
-				)
-			)
-			return
-		if interaction.guild is None:
-			await interaction.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=await DebugLogger.report_internal_error(f"{__class__.__name__} interaction.guild is None")
-				)
-			)
-			return
-
-		# クイズを開始する
-		await prepare_play(interaction, interaction.user, interaction.guild, self.query, q_count=self.q_count)
+		await _replay_from_view(self, interaction)
 
 
-class QuizEndView(QuizReplayButtonView):
+class QuizEndView(discord.ui.DesignerView):
 	"""終了メッセージのページ送り (問題ごとの正解者) 付きリプレイボタン"""
 
-	def __init__(
+	def __init__(  # noqa: PLR0913
 		self,
 		query: str,
 		q_count: int,
-		embeds: list[discord.Embed],
-		*args: object,
-		feedback_notice: discord.Embed | None = None,
+		panels: list[Panel],
+		*,
+		feedback_notice: Panel | None = None,
 		feedback_tracks: list[FeedbackTrack] | None = None,
 		guild_id: int | None = None,
 		channel_id: int | None = None,
-		**kwargs: object,
 	) -> None:
-		super().__init__(query, q_count, *args, **kwargs)
-		self.embeds = embeds
+		self.query = query
+		self.q_count = q_count
+		self.panels = panels
 		self.page = 0
 		self.feedback_notice = feedback_notice
 		self.feedback_tracks = feedback_tracks or []
 		self.guild_id = guild_id
 		self.channel_id = channel_id
 
+		self.replay_button = discord.ui.Button(style=discord.ButtonStyle.primary, label=t("view.q.replay_button.label"), emoji="🔁")
+		self.replay_button.callback = self.replay_button_callback
 		self.feedback_button = discord.ui.Button(style=discord.ButtonStyle.secondary, label=t("view.q.feedback.button"), emoji="📝")
 		self.feedback_button.callback = self.feedback_button_callback
-		self.add_item(self.feedback_button)
 
-		if len(embeds) <= 1:
+		if len(panels) > 1:
+			self.prev_button = discord.ui.Button(style=discord.ButtonStyle.secondary, emoji="⬅️", disabled=True)
+			self.prev_button.callback = self.prev_button_callback
+			self.page_button = discord.ui.Button(style=discord.ButtonStyle.secondary, label="1/1", disabled=True)
+			self.next_button = discord.ui.Button(style=discord.ButtonStyle.secondary, emoji="➡️")
+			self.next_button.callback = self.next_button_callback
+
+		super().__init__(timeout=None)
+		self._render()
+
+	def _render(self) -> None:
+		"""現在ページの終了パネルと操作ボタンを組み立てる"""
+		self.clear_items()
+		self.add_item(panel_container(self.panels[self.page]))
+		if self.feedback_notice is not None:
+			self.add_item(panel_container(self.feedback_notice))
+
+		if len(self.panels) <= 1:
+			self.add_item(discord.ui.ActionRow(self.replay_button, self.feedback_button))
 			return
 
-		self.prev_button = discord.ui.Button(style=discord.ButtonStyle.secondary, emoji="⬅️", disabled=True)
-		self.prev_button.callback = self.prev_button_callback
-		self.page_button = discord.ui.Button(style=discord.ButtonStyle.secondary, label=f"1/{len(embeds)}", disabled=True)
-		self.next_button = discord.ui.Button(style=discord.ButtonStyle.secondary, emoji="➡️")
-		self.next_button.callback = self.next_button_callback
-		self.add_item(self.prev_button)
-		self.add_item(self.page_button)
-		self.add_item(self.next_button)
+		self.prev_button.disabled = self.page == 0
+		self.next_button.disabled = self.page >= len(self.panels) - 1
+		self.page_button.label = f"{self.page + 1}/{len(self.panels)}"
+		self.add_item(
+			discord.ui.ActionRow(
+				self.replay_button,
+				self.feedback_button,
+				self.prev_button,
+				self.page_button,
+				self.next_button,
+			)
+		)
+
+	async def replay_button_callback(self, interaction: discord.Interaction) -> None:
+		await _replay_from_view(self, interaction)
 
 	async def feedback_button_callback(self, interaction: discord.Interaction) -> None:
 		logger.debug("フィードバックボタンクリック")
 		if not self.feedback_tracks or self.guild_id is None:
 			await interaction.response.send_message(
-				embed=EmbedsTemplates.error(description=t("view.q.feedback.failed")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.feedback.failed"))),
 				ephemeral=True,
 			)
 			return
@@ -187,28 +230,19 @@ class QuizEndView(QuizReplayButtonView):
 				await interaction.response.send_modal(QuizFeedbackModal(**context))
 			else:
 				view = QuizFeedbackQuestionSelectView(**context)
-				await interaction.response.send_message(embed=view.embed, view=view, ephemeral=True)
+				await interaction.response.send_message(view=view, ephemeral=True)
 		except Exception:
 			logger.exception("フィードバック UI の表示に失敗しました")
 			await interaction.response.send_message(
-				embed=EmbedsTemplates.error(description=t("view.q.feedback.failed")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.feedback.failed"))),
 				ephemeral=True,
 			)
 
-	def _current_embeds(self) -> list[discord.Embed]:
-		"""現在ページの埋め込み一覧を返す (フィードバック案内は末尾に固定する)"""
-		embeds = [self.embeds[self.page]]
-		if self.feedback_notice is not None:
-			embeds.append(self.feedback_notice)
-		return embeds
-
 	async def _show_page(self, interaction: discord.Interaction) -> None:
 		"""現在のページを表示する"""
-		self.prev_button.disabled = self.page == 0
-		self.next_button.disabled = self.page >= len(self.embeds) - 1
-		self.page_button.label = f"{self.page + 1}/{len(self.embeds)}"
+		self._render()
 		try:
-			await interaction.response.edit_message(embeds=self._current_embeds(), view=self)
+			await interaction.response.edit_message(view=self)
 		except discord.errors.NotFound:
 			pass
 
@@ -218,41 +252,59 @@ class QuizEndView(QuizReplayButtonView):
 		await self._show_page(interaction)
 
 	async def next_button_callback(self, interaction: discord.Interaction) -> None:
-		if self.page < len(self.embeds) - 1:
+		if self.page < len(self.panels) - 1:
 			self.page += 1
 		await self._show_page(interaction)
 
 
-class QuizReadyButtonView(discord.ui.View):
+class QuizReadyButtonView(discord.ui.DesignerView):
 	"""準備完了ボタン (クイズ開始条件の投票)"""
 
-	def __init__(self, session_id: int, *args: object, **kwargs: object) -> None:
-		super().__init__(*args, timeout=None, **kwargs)
+	def __init__(self, session_id: int, panels: list[Panel]) -> None:
 		self.session_id = session_id
 		self.session = quiz_session_manager.get_session(session_id)
+		self.panels = panels
+		self.show_controls = True
 
 		# セッションが存在するかチェック
 		if self.session is None:
 			logger.error("%s.session is None", self.__class__.__name__)
-			return
+		players = len(self.session.roster.players) if self.session is not None else 0
+		waiting = self.session.start_after_analysis if self.session is not None else False
 
 		# 準備完了ボタン (ラベルに準備完了人数を表示)
 		self.ready_button = discord.ui.Button(
 			style=discord.ButtonStyle.green,
-			label=self._label(0, len(self.session.roster.players)),
+			label=self._label(0, players),
 			emoji="✋",
 		)
 		self.ready_button.callback = self.ready_button_callback
-		self.add_item(self.ready_button)
 
 		# サビ解析終了後に開始ボタン (押すと解析完了まで開始を待つ)
 		self.after_analysis_button = discord.ui.Button(
-			style=discord.ButtonStyle.secondary if self.session.start_after_analysis else discord.ButtonStyle.primary,
-			label=self._after_analysis_label(waiting=self.session.start_after_analysis),
+			style=discord.ButtonStyle.secondary if waiting else discord.ButtonStyle.primary,
+			label=self._after_analysis_label(waiting=waiting),
 			emoji="⏳",
 		)
 		self.after_analysis_button.callback = self.after_analysis_button_callback
-		self.add_item(self.after_analysis_button)
+
+		super().__init__(timeout=None)
+		self._render()
+
+	def _render(self) -> None:
+		"""現在の panels とボタン状態からビューを組み立てる"""
+		self.clear_items()
+		for panel in self.panels:
+			self.add_item(panel_container(panel))
+		if self.show_controls:
+			self.add_item(discord.ui.ActionRow(self.ready_button, self.after_analysis_button))
+
+	def update_panels(self, panels: list[Panel], *, show_controls: bool | None = None) -> None:
+		"""表示内容を更新する (ボタンの状態は保持する)"""
+		self.panels = panels
+		if show_controls is not None:
+			self.show_controls = show_controls
+		self._render()
 
 	def _label(self, votes: int, players: int) -> str:
 		"""準備完了ボタンのラベルを生成する"""
@@ -273,8 +325,10 @@ class QuizReadyButtonView(discord.ui.View):
 
 		if interaction.user is None:
 			await interaction.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+				view=panel_view(
+					PanelTemplates.internal_error(
+						error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -287,7 +341,7 @@ class QuizReadyButtonView(discord.ui.View):
 		# セッションが存在するかチェック
 		if self.session is None:
 			await interaction.response.send_message(
-				embed=EmbedsTemplates.error(description=t("view.q.ready_button.session_not_found")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.session_not_found"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -296,7 +350,7 @@ class QuizReadyButtonView(discord.ui.View):
 		# クイズに参加していないユーザーがクリックした場合はエラーメッセージを返す
 		if not self.session.roster.is_joined(interaction.user.id):
 			await interaction.response.send_message(
-				embed=EmbedsTemplates.error(description=t("view.q.ready_button.not_joined")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.not_joined"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -333,8 +387,10 @@ class QuizReadyButtonView(discord.ui.View):
 
 		if interaction.user is None:
 			await interaction.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+				view=panel_view(
+					PanelTemplates.internal_error(
+						error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -347,7 +403,7 @@ class QuizReadyButtonView(discord.ui.View):
 		# セッションが存在するかチェック
 		if self.session is None:
 			await interaction.response.send_message(
-				embed=EmbedsTemplates.error(description=t("view.q.ready_button.session_not_found")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.session_not_found"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -356,7 +412,7 @@ class QuizReadyButtonView(discord.ui.View):
 		# クイズに参加していないユーザーがクリックした場合はエラーメッセージを返す
 		if not self.session.roster.is_joined(interaction.user.id):
 			await interaction.response.send_message(
-				embed=EmbedsTemplates.error(description=t("view.q.ready_button.not_joined")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.not_joined"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -375,15 +431,22 @@ class QuizReadyButtonView(discord.ui.View):
 		self.session.READY.set()
 
 
-class QuizNextQButtonView(discord.ui.View):
-	def __init__(self, session_id: int, disabled: bool = False, *args, **kwargs) -> None:
-		super().__init__(timeout=None, *args, **kwargs)
+class QuizNextQButtonView(discord.ui.DesignerView):
+	def __init__(self, session_id: int, disabled: bool = False) -> None:
 		self.session_id = session_id
 		self.session = quiz_session_manager.get_session(session_id)
+		self.next_q_button = discord.ui.Button(
+			style=discord.ButtonStyle.primary,
+			label=t("view.q.next_q_button.label.next"),
+			emoji="⏭️",
+			disabled=disabled,
+		)
+		self.next_q_button.callback = self.next_q_button_callback
 
 		# セッションが存在するかチェック
 		if self.session is None:
 			logger.error("%s.session is None", self.__class__.__name__)
+			super().__init__(panel_container(Panel(), controls=[discord.ui.ActionRow(self.next_q_button)]), timeout=None)
 			return
 
 		# 結果画面へ移行するため進行投票をリセットする (スキップ票が次の問題への投票を妨げないように)
@@ -397,9 +460,9 @@ class QuizNextQButtonView(discord.ui.View):
 		if self.session.progression_mode is Mode.VOTE:
 			label += f" (0/{len(self.session.roster.players)})"
 
-		self.next_q_button = discord.ui.Button(style=discord.ButtonStyle.primary, label=label, emoji=emoji, disabled=disabled)
-		self.next_q_button.callback = self.next_q_button_callback
-		self.add_item(self.next_q_button)
+		self.next_q_button.label = label
+		self.next_q_button.emoji = emoji
+		super().__init__(panel_container(Panel(), controls=[discord.ui.ActionRow(self.next_q_button)]), timeout=None)
 
 	# 次の問題ボタン
 	async def next_q_button_callback(self, interaction: discord.Interaction) -> None:  # noqa: PLR0911
@@ -411,8 +474,10 @@ class QuizNextQButtonView(discord.ui.View):
 
 		if interaction.user is None:
 			await interaction.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+				view=panel_view(
+					PanelTemplates.internal_error(
+						error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -425,7 +490,7 @@ class QuizNextQButtonView(discord.ui.View):
 		# セッションが存在するかチェック
 		if self.session is None:
 			await interaction.response.send_message(
-				embed=EmbedsTemplates.error(description=t("view.q.next_q_button.session_not_found")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.next_q_button.session_not_found"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -433,8 +498,10 @@ class QuizNextQButtonView(discord.ui.View):
 
 		if interaction.message is None:
 			await interaction.response.send_message(
-				embed=EmbedsTemplates.internal_error(
-					error_code=await DebugLogger.report_internal_error("QuizNextQButtonView.interaction.message is None")
+				view=panel_view(
+					PanelTemplates.internal_error(
+						error_code=await DebugLogger.report_internal_error("QuizNextQButtonView.interaction.message is None")
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -445,7 +512,7 @@ class QuizNextQButtonView(discord.ui.View):
 		if self.session.progression_mode is Mode.VOTE:
 			if not self.session.roster.is_joined(interaction.user.id):
 				await interaction.response.send_message(
-					embed=EmbedsTemplates.error(description=t("view.q.next_q_button.not_joined")),
+					view=panel_view(PanelTemplates.error(description=t("view.q.next_q_button.not_joined"))),
 					ephemeral=True,
 					delete_after=3,
 				)
@@ -453,8 +520,10 @@ class QuizNextQButtonView(discord.ui.View):
 			vote_progression = self.session.vote_progression
 			if vote_progression is None:
 				await interaction.response.send_message(
-					embed=EmbedsTemplates.internal_error(
-						error_code=await DebugLogger.report_internal_error("next_q_button: vote_progression is None")
+					view=panel_view(
+						PanelTemplates.internal_error(
+							error_code=await DebugLogger.report_internal_error("next_q_button: vote_progression is None")
+						)
 					),
 					ephemeral=True,
 					delete_after=3,
@@ -475,8 +544,10 @@ class QuizNextQButtonView(discord.ui.View):
 		# 主催者モード: クイズのオーナーだけがこのボタンを押せるようにする
 		elif self.session.owner is not None and self.session.owner.id != interaction.user.id:
 			await interaction.response.send_message(
-				embed=EmbedsTemplates.error(
-					description=t("view.q.next_q_button.do_not_have_permission"),
+				view=panel_view(
+					PanelTemplates.error(
+						description=t("view.q.next_q_button.do_not_have_permission"),
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -493,16 +564,16 @@ class QuizNextQButtonView(discord.ui.View):
 		await self.session.advance_to_next()
 
 
-class QuizAnswerSelectView(discord.ui.View):
-	def __init__(self, session_id: int, answer_tracks: list[SonoPlayable], *, with_author: bool = False, **kwargs) -> None:
-		super().__init__(**kwargs)
-
+class QuizAnswerSelectView(discord.ui.DesignerView):
+	def __init__(self, session_id: int, answer_tracks: list[SonoPlayable], *, with_author: bool = False) -> None:
 		self.session_id = session_id
 		self.session = quiz_session_manager.get_session(session_id)
+		panel = PanelTemplates.info(title=t("msg.q.answer.title"), description=t("msg.q.answer.description"), icon="🗨️")
 
 		# セッションが存在するかチェック
 		if self.session is None:
 			logger.error("%s.session is None", self.__class__.__name__)
+			super().__init__(panel_container(panel))
 			return
 
 		logger.debug("Answer Select Options")
@@ -522,7 +593,7 @@ class QuizAnswerSelectView(discord.ui.View):
 				)
 			)
 		self.answer_select.callback = self.answer_select_callback
-		self.add_item(self.answer_select)
+		super().__init__(panel_container(panel, controls=[discord.ui.ActionRow(self.answer_select)]))
 
 	async def _prepare_replay(self, track: SonoPlayable) -> tuple[int, int]:
 		"""正解後リプレイの再生位置 (ミリ秒) と音量を取得する"""
@@ -543,8 +614,10 @@ class QuizAnswerSelectView(discord.ui.View):
 
 		if interaction.user is None:
 			await interaction.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+				view=panel_view(
+					PanelTemplates.internal_error(
+						error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -557,7 +630,7 @@ class QuizAnswerSelectView(discord.ui.View):
 		# セッションが存在するかチェック
 		if self.session is None:
 			_ = await interaction.response.send_message(
-				embed=EmbedsTemplates.error(description=t("view.q.answer_select.session_not_found")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.answer_select.session_not_found"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -566,7 +639,7 @@ class QuizAnswerSelectView(discord.ui.View):
 		# クリックしたユーザーが解答者ではない場合はエラーメッセージを返す
 		if self.session.answering_player is not None and self.session.answering_player.id != interaction.user.id:
 			_ = await interaction.response.send_message(
-				embed=EmbedsTemplates.error(description=t("view.q.answer_select.do_not_have_permission.description")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.answer_select.do_not_have_permission.description"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -588,7 +661,7 @@ class QuizAnswerSelectView(discord.ui.View):
 			_title = self.session.format_track_title(_track)
 			# 不正解を q_msg に表示する (全員に見える)
 			self.session._set_q_msg_state(  # noqa: SLF001
-				EmbedsTemplates.error(
+				PanelTemplates.error(
 					title=t("view.q.answer_select.incorrect.title"),
 					description=t("view.q.answer_select.incorrect.description", _title),
 					icon="❌",
@@ -601,21 +674,21 @@ class QuizAnswerSelectView(discord.ui.View):
 		else:
 			_track = result
 			_title = self.session.format_track_title(_track, with_author=True)
-			_embed = self.session.set_track_artwork(
-				EmbedsTemplates.success(
+			_panel = self.session.set_track_artwork(
+				PanelTemplates.success(
 					title=t("view.q.answer_select.correct.title"),
 					description=t("view.q.answer_select.correct.description", interaction.user.mention, _title, _track.uri),
 					icon="✅",
 				),
 				_track,
 			)
-			_embed = self.session.set_footer_track_info(_embed, _track)
+			_panel = self.session.set_footer_track_info(_panel, _track)
 
-			# q_msg に正解 embed を表示し、次の問題へボタンを別メッセージで送信する
+			# q_msg に正解パネルを表示し、次の問題へボタンを別メッセージで送信する
 			# リプレイ終了は次ボタン待ちにする (自然終了での自動進行を防ぐ。早押しを検知できるよう先に立てる)
-			await self.session.announce_result_with_next(_embed)
+			await self.session.announce_result_with_next(_panel)
 			# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
-			self.session.schedule_analysis_footer(_embed, _track)
+			self.session.schedule_analysis_footer(_panel, _track)
 			# 既に次へ進む要求がある場合は SFX とリプレイをスキップする
 			if self.session.NEXT.is_set():
 				logger.debug("- 次へ進む要求済みのため SFX とリプレイをスキップ")
@@ -643,29 +716,52 @@ class QuizAnswerSelectView(discord.ui.View):
 				self.session.NEXT.set()
 
 
-class QuizAnswerButtonView(discord.ui.View):
-	def __init__(self, session_id: int, *args, **kwargs) -> None:
-		super().__init__(timeout=None, *args, **kwargs)
+class QuizAnswerButtonView(discord.ui.DesignerView):
+	"""問題表示メッセージ用の永続ビュー (パネル表示と解答・スキップボタン)"""
+
+	def __init__(self, session_id: int, panel: Panel) -> None:
 		self.session_id = session_id
 		self.session = quiz_session_manager.get_session(session_id)
-
-		# セッションが存在するかチェック
 		if self.session is None:
 			logger.error("%s.session is None", self.__class__.__name__)
-			return
+
+		self.panel = panel
+		self.show_controls = True
 
 		# 解答ボタン
 		self.answer_button = discord.ui.Button(style=discord.ButtonStyle.green, label=t("view.q.answer_button.label"), emoji="💭")
 		self.answer_button.callback = self.answer_button_callback
-		self.add_item(self.answer_button)
 
 		# 問題スキップボタン
 		self.skip_button = discord.ui.Button(style=discord.ButtonStyle.gray, label=t("view.q.skip_button.label"), emoji="⏭️")
-		# 投票モードでは初期から票数を表示する
-		if self.session.progression_mode is Mode.VOTE:
-			self.skip_button.label += f" (0/{len(self.session.roster.players)})"
 		self.skip_button.callback = self.skip_button_callback
-		self.add_item(self.skip_button)
+		if self.session is not None and self.session.progression_mode is Mode.VOTE:
+			self.skip_button.label += f" (0/{len(self.session.roster.players)})"
+
+		super().__init__(timeout=None)
+		self._render()
+
+	def _render(self) -> None:
+		"""現在のパネルとボタン状態からビューを組み立てる"""
+		self.clear_items()
+		controls = [discord.ui.ActionRow(self.answer_button, self.skip_button)] if self.show_controls else []
+		self.add_item(panel_container(self.panel, controls=controls))
+
+	def _reset_controls(self) -> None:
+		"""次の問題に向けてスキップボタンの票数表示を初期化する"""
+		self.skip_button.label = t("view.q.skip_button.label")
+		session = quiz_session_manager.get_session(self.session_id)
+		if session is not None and session.progression_mode is Mode.VOTE:
+			self.skip_button.label += f" (0/{len(session.roster.players)})"
+
+	def update_panel(self, panel: Panel, *, show_controls: bool | None = None, reset_controls: bool = False) -> None:
+		"""表示するパネルを更新する"""
+		self.panel = panel
+		if show_controls is not None:
+			self.show_controls = show_controls
+		if reset_controls:
+			self._reset_controls()
+		self._render()
 
 	# 解答ボタン
 	async def answer_button_callback(self, interaction: discord.Interaction) -> None:
@@ -673,8 +769,10 @@ class QuizAnswerButtonView(discord.ui.View):
 
 		if interaction.user is None:
 			await interaction.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+				view=panel_view(
+					PanelTemplates.internal_error(
+						error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -688,7 +786,7 @@ class QuizAnswerButtonView(discord.ui.View):
 		if self.session is None:
 			# セッションが見つからない場合はエラーメッセージを送信する
 			await interaction.respond(
-				embed=EmbedsTemplates.error(description=t("view.q.skip_button.session_not_found")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.skip_button.session_not_found"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -709,8 +807,10 @@ class QuizAnswerButtonView(discord.ui.View):
 
 		if interaction.user is None:
 			await interaction.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+				view=panel_view(
+					PanelTemplates.internal_error(
+						error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -724,7 +824,7 @@ class QuizAnswerButtonView(discord.ui.View):
 		if self.session is None:
 			# セッションが見つからない場合はエラーメッセージを送信する
 			await interaction.respond(
-				embed=EmbedsTemplates.error(description=t("view.q.skip_button.session_not_found")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.skip_button.session_not_found"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -737,7 +837,7 @@ class QuizAnswerButtonView(discord.ui.View):
 		# 楽曲を再生していない場合はエラーメッセージを返す (モード共通)
 		if self.session.pl.current is None:
 			await interaction.respond(
-				embed=EmbedsTemplates.error(description=t("view.q.skip_button.not_playing")),
+				view=panel_view(PanelTemplates.error(description=t("view.q.skip_button.not_playing"))),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -746,8 +846,10 @@ class QuizAnswerButtonView(discord.ui.View):
 		# 解答ができない状態の場合はエラーメッセージを送信する (モード共通)
 		if not self.session.can_answered or self.session.answering_player is not None:
 			await interaction.respond(
-				embed=EmbedsTemplates.warning(
-					description=t("view.q.skip_button.cannot_skipped"),
+				view=panel_view(
+					PanelTemplates.warning(
+						description=t("view.q.skip_button.cannot_skipped"),
+					)
 				),
 				ephemeral=True,
 				delete_after=3,
@@ -758,7 +860,7 @@ class QuizAnswerButtonView(discord.ui.View):
 		if self.session.progression_mode is Mode.VOTE:
 			if not self.session.roster.is_joined(interaction.user.id):
 				await interaction.response.send_message(
-					embed=EmbedsTemplates.error(description=t("view.q.skip_button.not_joined")),
+					view=panel_view(PanelTemplates.error(description=t("view.q.skip_button.not_joined"))),
 					ephemeral=True,
 					delete_after=3,
 				)
@@ -766,8 +868,10 @@ class QuizAnswerButtonView(discord.ui.View):
 			vote_progression = self.session.vote_progression
 			if vote_progression is None:
 				await interaction.response.send_message(
-					embed=EmbedsTemplates.internal_error(
-						error_code=await DebugLogger.report_internal_error("skip_button: vote_progression is None")
+					view=panel_view(
+						PanelTemplates.internal_error(
+							error_code=await DebugLogger.report_internal_error("skip_button: vote_progression is None")
+						)
 					),
 					ephemeral=True,
 					delete_after=3,
@@ -787,8 +891,10 @@ class QuizAnswerButtonView(discord.ui.View):
 		else:
 			if self.session.owner is not None and self.session.owner.id != interaction.user.id:
 				await interaction.respond(
-					embed=EmbedsTemplates.error(
-						description=t("view.q.skip_button.do_not_have_permission"),
+					view=panel_view(
+						PanelTemplates.error(
+							description=t("view.q.skip_button.do_not_have_permission"),
+						)
 					),
 					ephemeral=True,
 					delete_after=3,
@@ -801,7 +907,7 @@ class QuizAnswerButtonView(discord.ui.View):
 			# クイズに参加していないユーザーがクリックした場合はエラーメッセージを返す
 			if pl is None:
 				await interaction.followup.send(
-					embed=EmbedsTemplates.error(description=t("view.q.skip_button.not_joined")),
+					view=panel_view(PanelTemplates.error(description=t("view.q.skip_button.not_joined"))),
 					ephemeral=True,
 					delete_after=3,
 				)
@@ -825,22 +931,22 @@ class QuizAnswerButtonView(discord.ui.View):
 		# トラックを取得
 		_track = pl_current
 		_title = self.session.format_track_title(_track, with_author=True)
-		_embed = self.session.set_track_artwork(
-			EmbedsTemplates.info(
+		_panel = self.session.set_track_artwork(
+			PanelTemplates.info(
 				title=t("msg.q.skip.title"),
 				description=t("msg.q.skip.description", _title, _track.uri),
 				icon="⏭️",
 			),
 			_track,
 		)
-		_embed = self.session.set_footer_track_info(_embed, _track)
+		_panel = self.session.set_footer_track_info(_panel, _track)
 
 		# 通知メッセージを送信する
 		await interaction.response.defer()
 		# リプレイ終了は次ボタン待ちにする (自然終了での自動進行を防ぐ。早押しを検知できるよう先に立てる)
-		await self.session.announce_result_with_next(_embed)
+		await self.session.announce_result_with_next(_panel)
 		# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
-		self.session.schedule_analysis_footer(_embed, _track)
+		self.session.schedule_analysis_footer(_panel, _track)
 
 		# 答えの楽曲を再生する
 		# ソースが YouTube の場合は Backend API からリプレイ回数が最も多い部分を取得してそこから再生する
