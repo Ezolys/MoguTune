@@ -10,6 +10,7 @@ from os import getenv
 
 import discord
 import sonolink
+from discord.utils import MISSING
 from mogutune_core import Mode, answers, ranking, trackpool
 from mogutune_core.models import is_same_track
 from mogutune_core.progression import VoteProgression
@@ -21,8 +22,10 @@ from mogutune import leaderboard, normalizer, telemetry
 from mogutune.chorus import YTMostReplayedAPI
 from mogutune.client import client
 from mogutune.components import (
+	MAX_LINK_URL_LENGTH,
 	Panel,
 	PanelTemplates,
+	link_button,
 	panel_container,
 	panel_view,
 	text_display_length,
@@ -208,6 +211,8 @@ class QuizSession:
 	"""サビ解析状況取得のタイムアウト (秒)"""
 	FEEDBACK_VIDEO_ID_TIMEOUT_SECONDS: float = 3.0
 	"""フィードバック用 YouTube 動画ID解決のタイムアウト (秒)"""
+	TRACK_LINK_RESOLVE_TIMEOUT_SECONDS: float = 2.0
+	"""結果表示のリンクボタン用URL解決のタイムアウト (秒)"""
 	ANALYSIS_STATUS_FAILED_THRESHOLD: int = 2
 	"""サビ解析状況の取得失敗を「取得できませんでした」と確定するまでの連続失敗回数"""
 	analysis_state: str = "unknown"
@@ -511,12 +516,24 @@ class QuizSession:
 			for page in paginate_lines(question_lines, budget)
 		]
 
-	def _set_q_msg_state(self, panel: Panel, *, show_controls: bool | None = None, reset_controls: bool = False) -> None:
+	def _set_q_msg_state(
+		self,
+		panel: Panel,
+		*,
+		show_controls: bool | None = None,
+		reset_controls: bool = False,
+		listen_url: str | None = MISSING,
+	) -> None:
 		"""q_msg の表示状態を更新する (実際の編集はライターが直列に行う)"""
 		if self.q_writer is None or self.q_view is None:
 			logger.warning("q_msg のライターまたはビューが未初期化のため表示状態の更新をスキップします")
 			return
-		self.q_view.update_panel(panel, show_controls=show_controls, reset_controls=reset_controls)
+		self.q_view.update_panel(
+			panel,
+			show_controls=show_controls,
+			reset_controls=reset_controls,
+			listen_url=listen_url,
+		)
 		self.q_writer.set_state(self.q_view)
 
 	def _close_q_writer(self) -> None:
@@ -526,7 +543,7 @@ class QuizSession:
 			self.q_writer = None
 		self.q_view = None
 
-	async def announce_result_with_next(self, panel: Panel) -> None:
+	async def announce_result_with_next(self, panel: Panel, *, listen_url: str | None = None) -> None:
 		"""解答結果を q_msg に表示し、「次の問題へ」ボタンを別メッセージで送信する
 
 		結果表示の編集がDiscord側で巻き戻っても進行できなくならないよう、進行ボタンは
@@ -540,7 +557,7 @@ class QuizSession:
 		# 早押しを検知できるよう、ボタン送信前に次ボタン待ちの状態にする
 		self.expect_user_next = True
 		# 結果表示からはボタンを外す (古いボタンが巻き戻っても _try_advance_resolved で復帰できる)
-		self._set_q_msg_state(panel, show_controls=False)
+		self._set_q_msg_state(panel, show_controls=False, listen_url=listen_url)
 
 		next_msg = await self._send_to_vc(view=QuizNextQButtonView(self.guild_id, disabled=False))
 		if next_msg is None:
@@ -646,13 +663,15 @@ class QuizSession:
 						description=t(
 							"msg.q.playback_exception_skip.description",
 							self.format_track_title(track, with_author=True),
-							track.uri or self.query,
 						),
 						icon="⚠️",
 					),
 					track,
 				)
-				msg = await self._send_to_vc(view=panel_view(_panel))
+				listen_url = await self.resolve_track_link_url(track)
+				listen_button = link_button(t("view.q.listen_button.label"), listen_url, emoji="🎧") if listen_url is not None else None
+				controls = [discord.ui.ActionRow(listen_button)] if listen_button is not None else []
+				msg = await self._send_to_vc(view=panel_view(_panel, controls=controls))
 				if msg is not None:
 					self.next_cleanup_messages.append(msg)
 			if self.playing:
@@ -674,15 +693,16 @@ class QuizSession:
 		_panel = self.set_track_artwork(
 			PanelTemplates.info(
 				title=t("msg.q.timeout.title"),
-				description=t("msg.q.timeout.description", _title, track.uri or self.query),
+				description=t("msg.q.timeout.description", _title),
 				icon="⏰",
 			),
 			track,
 		)
 		_panel = self.set_footer_track_info(_panel, track)
+		listen_url = await self.resolve_track_link_url(track)
 
 		# 結果表示と次の問題へボタンを送信する (早期に押された場合はリプレイをスキップする)
-		await self.announce_result_with_next(_panel)
+		await self.announce_result_with_next(_panel, listen_url=listen_url)
 		# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
 		self.schedule_analysis_footer(_panel, track)
 
@@ -925,6 +945,24 @@ class QuizSession:
 	async def resolve_youtube_track_uri(self, track: SonoPlayable) -> str | None:
 		"""トラックのYouTube URLを解決する (本体は track_adapter.resolve_youtube_url に移動)"""
 		return await resolve_youtube_url(track)
+
+	async def resolve_track_link_url(self, track: SonoPlayable | None) -> str | None:
+		"""結果表示のリンクボタンに使える http(s) URL を返す"""
+		if track is None:
+			return None
+		if track.uri and track.uri.startswith(("http://", "https://")):
+			return track.uri if len(track.uri) <= MAX_LINK_URL_LENGTH else None
+		try:
+			url = await asyncio.wait_for(resolve_youtube_url(track), timeout=self.TRACK_LINK_RESOLVE_TIMEOUT_SECONDS)
+		except TimeoutError:
+			logger.debug("リンク用URLの解決がタイムアウトしました")
+			return None
+		except Exception:
+			logger.debug("リンク用URLの解決に失敗しました", exc_info=True)
+			return None
+		if isinstance(url, str) and url.startswith(("http://", "https://")) and len(url) <= MAX_LINK_URL_LENGTH:
+			return url
+		return None
 
 	async def analysis_flag(self, track: SonoPlayable | None) -> bool | None:
 		"""トラックのサビ解析が完了しているかを返す (YouTube に解決できない・取得失敗時は None)"""
@@ -1189,11 +1227,9 @@ class QuizSession:
 				track_total=len(tracks.tracks),
 			)
 
-			# 表示するプレイリスト名のテキストを生成 (URLの場合はリンクにする)
-			if query.startswith("http"):
-				playlist_title = playlist_title_prefix + ": [**" + tracks.name + "**](" + query + ")"
-			else:
-				playlist_title = playlist_title_prefix + ": **" + tracks.name + "**"
+			# 表示するプレイリスト名のテキストを生成 (URLはプレイリストボタンで開く)
+			playlist_title = playlist_title_prefix + ": **" + tracks.name + "**"
+			playlist_url = query if query.startswith(("http://", "https://")) else None
 
 			# プレイヤー一覧の表示上限 (開始・解析パネルの合計が V2 の文字数上限に収まるようにする)
 			ready_hint = "\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}"))
@@ -1262,7 +1298,7 @@ class QuizSession:
 				)
 				return [info_panel, analysis_panel]
 
-			start_view = QuizReadyButtonView(self.guild_id, _render_panels())
+			start_view = QuizReadyButtonView(self.guild_id, _render_panels(), playlist_url=playlist_url)
 
 			async def _edit(*, show_controls: bool | None = None) -> None:
 				async with edit_lock:

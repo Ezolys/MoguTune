@@ -6,12 +6,13 @@ import asyncio
 import logging
 
 import discord
+from discord.utils import MISSING
 from mogutune_core import Action, Mode
 from pycord.localizer import t
 from sonolink.models import Playable as SonoPlayable
 
 from mogutune.chorus import YTMostReplayedAPI
-from mogutune.components import Panel, PanelTemplates, panel_container, panel_view
+from mogutune.components import Panel, PanelTemplates, link_button, panel_container, panel_view
 from mogutune.debug_logger import DebugLogger
 from mogutune.quiz.feedback import (
 	FEEDBACK_DIRECT_MAX,
@@ -260,7 +261,7 @@ class QuizEndView(discord.ui.DesignerView):
 class QuizReadyButtonView(discord.ui.DesignerView):
 	"""準備完了ボタン (クイズ開始条件の投票)"""
 
-	def __init__(self, session_id: int, panels: list[Panel]) -> None:
+	def __init__(self, session_id: int, panels: list[Panel], *, playlist_url: str | None = None) -> None:
 		self.session_id = session_id
 		self.session = quiz_session_manager.get_session(session_id)
 		self.panels = panels
@@ -288,14 +289,19 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 		)
 		self.after_analysis_button.callback = self.after_analysis_button_callback
 
+		self.playlist_button = link_button(t("msg.q.init.playlist_button"), playlist_url, emoji="🔗") if playlist_url else None
+
 		super().__init__(timeout=None)
 		self._render()
 
 	def _render(self) -> None:
 		"""現在の panels とボタン状態からビューを組み立てる"""
 		self.clear_items()
-		for panel in self.panels:
-			self.add_item(panel_container(panel))
+		for index, panel in enumerate(self.panels):
+			controls: list[discord.ui.ActionRow] = []
+			if index == 0 and self.playlist_button is not None:
+				controls.append(discord.ui.ActionRow(self.playlist_button))
+			self.add_item(panel_container(panel, controls=controls))
 		if self.show_controls:
 			self.add_item(discord.ui.ActionRow(self.ready_button, self.after_analysis_button))
 
@@ -364,7 +370,8 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 
 		# 準備完了条件を満たした場合は開始する
 		if ready_threshold_met(votes, players, self.session.ready_threshold):
-			self.disable_all_items()
+			self.ready_button.disabled = True
+			self.after_analysis_button.disabled = True
 			try:
 				await interaction.response.edit_message(view=self)
 			except discord.errors.NotFound:
@@ -422,7 +429,8 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 		self.session.start_after_analysis = True
 		self.after_analysis_button.label = self._after_analysis_label(waiting=True)
 		self.after_analysis_button.style = discord.ButtonStyle.secondary
-		self.disable_all_items()
+		self.ready_button.disabled = True
+		self.after_analysis_button.disabled = True
 
 		try:
 			await interaction.response.edit_message(view=self)
@@ -677,16 +685,17 @@ class QuizAnswerSelectView(discord.ui.DesignerView):
 			_panel = self.session.set_track_artwork(
 				PanelTemplates.success(
 					title=t("view.q.answer_select.correct.title"),
-					description=t("view.q.answer_select.correct.description", interaction.user.mention, _title, _track.uri),
+					description=t("view.q.answer_select.correct.description", interaction.user.mention, _title),
 					icon="✅",
 				),
 				_track,
 			)
 			_panel = self.session.set_footer_track_info(_panel, _track)
+			listen_url = await self.session.resolve_track_link_url(_track)
 
 			# q_msg に正解パネルを表示し、次の問題へボタンを別メッセージで送信する
 			# リプレイ終了は次ボタン待ちにする (自然終了での自動進行を防ぐ。早押しを検知できるよう先に立てる)
-			await self.session.announce_result_with_next(_panel)
+			await self.session.announce_result_with_next(_panel, listen_url=listen_url)
 			# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
 			self.session.schedule_analysis_footer(_panel, _track)
 			# 既に次へ進む要求がある場合は SFX とリプレイをスキップする
@@ -727,6 +736,7 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 
 		self.panel = panel
 		self.show_controls = True
+		self.listen_url: str | None = None
 
 		# 解答ボタン
 		self.answer_button = discord.ui.Button(style=discord.ButtonStyle.green, label=t("view.q.answer_button.label"), emoji="💭")
@@ -744,7 +754,13 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 	def _render(self) -> None:
 		"""現在のパネルとボタン状態からビューを組み立てる"""
 		self.clear_items()
-		controls = [discord.ui.ActionRow(self.answer_button, self.skip_button)] if self.show_controls else []
+		controls: list[discord.ui.ActionRow] = []
+		if self.show_controls:
+			controls.append(discord.ui.ActionRow(self.answer_button, self.skip_button))
+		elif self.listen_url:
+			listen_button = link_button(t("view.q.listen_button.label"), self.listen_url, emoji="🎧")
+			if listen_button is not None:
+				controls.append(discord.ui.ActionRow(listen_button))
 		self.add_item(panel_container(self.panel, controls=controls))
 
 	def _reset_controls(self) -> None:
@@ -753,14 +769,24 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 		session = quiz_session_manager.get_session(self.session_id)
 		if session is not None and session.progression_mode is Mode.VOTE:
 			self.skip_button.label += f" (0/{len(session.roster.players)})"
+		self.listen_url = None
 
-	def update_panel(self, panel: Panel, *, show_controls: bool | None = None, reset_controls: bool = False) -> None:
+	def update_panel(
+		self,
+		panel: Panel,
+		*,
+		show_controls: bool | None = None,
+		reset_controls: bool = False,
+		listen_url: str | None = MISSING,
+	) -> None:
 		"""表示するパネルを更新する"""
 		self.panel = panel
 		if show_controls is not None:
 			self.show_controls = show_controls
 		if reset_controls:
 			self._reset_controls()
+		if listen_url is not MISSING:
+			self.listen_url = listen_url
 		self._render()
 
 	# 解答ボタン
@@ -934,7 +960,7 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 		_panel = self.session.set_track_artwork(
 			PanelTemplates.info(
 				title=t("msg.q.skip.title"),
-				description=t("msg.q.skip.description", _title, _track.uri),
+				description=t("msg.q.skip.description", _title),
 				icon="⏭️",
 			),
 			_track,
@@ -943,8 +969,9 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 
 		# 通知メッセージを送信する
 		await interaction.response.defer()
+		listen_url = await self.session.resolve_track_link_url(_track)
 		# リプレイ終了は次ボタン待ちにする (自然終了での自動進行を防ぐ。早押しを検知できるよう先に立てる)
-		await self.session.announce_result_with_next(_panel)
+		await self.session.announce_result_with_next(_panel, listen_url=listen_url)
 		# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
 		self.session.schedule_analysis_footer(_panel, _track)
 

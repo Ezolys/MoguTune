@@ -19,6 +19,12 @@ MAX_COMPONENTS = 40
 MAX_TEXT_DISPLAY_CHARS = 4000
 """1メッセージ内の全 TextDisplay の合計最大文字数"""
 
+MAX_LINK_URL_LENGTH = 512
+"""リンクボタンの URL 最大文字数 (Discord 制限)"""
+
+MAX_BUTTON_LABEL_LENGTH = 80
+"""ボタンラベルの最大文字数 (Discord 制限)"""
+
 INFO_COLOUR = discord.Colour.from_rgb(74, 126, 183)
 """情報表示用のアクセントカラー"""
 
@@ -208,6 +214,15 @@ def panel_view(
 	return discord.ui.DesignerView(panel_container(panel, controls=controls), timeout=timeout)
 
 
+def link_button(label: str, url: str | None, *, emoji: str | None = None) -> discord.ui.Button | None:
+	"""http(s) の有効なURLからリンクボタンを生成する (無効な場合は None)"""
+	if not url or not url.startswith(("http://", "https://")) or len(url) > MAX_LINK_URL_LENGTH:
+		return None
+	if len(label) > MAX_BUTTON_LABEL_LENGTH:
+		label = label[: MAX_BUTTON_LABEL_LENGTH - 1] + "…"
+	return discord.ui.Button(style=discord.ButtonStyle.link, label=label, url=url, emoji=emoji)
+
+
 async def _self_check() -> None:  # noqa: PLR0915
 	"""レンダリングと文字数上限の自己チェック"""
 	import importlib.resources  # noqa: PLC0415
@@ -259,6 +274,14 @@ async def _self_check() -> None:  # noqa: PLR0915
 	assert count_components(thumb_view.to_components()) <= MAX_COMPONENTS  # noqa: S101
 	assert text_display_length(thumb_view.to_components()) <= MAX_TEXT_DISPLAY_CHARS  # noqa: S101
 
+	# リンクボタン (http(s) の有効なURLのみ)
+	listen_button = link_button("聴く", "https://www.youtube.com/watch?v=JVSyQA1IATY", emoji="🎧")
+	assert listen_button is not None  # noqa: S101
+	assert listen_button.style is discord.ButtonStyle.link  # noqa: S101
+	assert listen_button.url == "https://www.youtube.com/watch?v=JVSyQA1IATY"  # noqa: S101
+	assert link_button("x", "spotify:track:abc") is None  # noqa: S101
+	assert link_button("x", "https://example.com/" + "a" * 600) is None  # noqa: S101
+
 	# 各テンプレートの既定タイトル・色・エラーコード
 	assert PanelTemplates.warning().colour == WARNING_COLOUR  # noqa: S101
 	assert PanelTemplates.warning().title == t("embed.warning.title")  # noqa: S101
@@ -280,7 +303,7 @@ async def _self_check() -> None:  # noqa: PLR0915
 	print("components self-check passed")  # noqa: T201
 
 
-async def _integration_self_check() -> None:
+async def _integration_self_check() -> None:  # noqa: PLR0915
 	"""代表的な画面のV2レンダリングがコンポーネント数・文字数上限内であることを確認する"""
 	from types import SimpleNamespace  # noqa: PLC0415
 	from unittest.mock import patch  # noqa: PLC0415
@@ -320,13 +343,25 @@ async def _integration_self_check() -> None:
 
 	with patch.object(quiz_session_manager, "get_session", return_value=_Session()):
 		# 開始メッセージ (情報・解析状況の2パネル + 準備完了ボタン)
-		start_view = QuizReadyButtonView(1, [components.PanelTemplates.info(title="Quiz", description="Players")])
+		playlist_url = "https://www.youtube.com/playlist?list=PL123"
+		start_view = QuizReadyButtonView(
+			1,
+			[components.PanelTemplates.info(title="Quiz", description="Players")],
+			playlist_url=playlist_url,
+		)
 		_assert_limits(start_view, "start")
+		start_payload = start_view.to_components()
+		info_link_row = start_payload[0]["components"][-1]
+		assert info_link_row["type"] == int(discord.ComponentType.action_row)  # noqa: S101
+		assert info_link_row["components"][0]["url"] == playlist_url  # noqa: S101
 		start_view.update_panels(
 			[components.PanelTemplates.info(title="Quiz", description="Players2")],
 			show_controls=False,
 		)
 		_assert_limits(start_view, "start-no-controls")
+		start_payload = start_view.to_components()
+		assert len(start_payload) == 1  # noqa: S101
+		assert start_payload[0]["components"][-1]["components"][0]["url"] == playlist_url  # noqa: S101
 
 		# 終了メッセージ (ページ + フィードバック案内 + 操作ボタン)
 		end_view = QuizEndView(
@@ -351,6 +386,19 @@ async def _integration_self_check() -> None:
 		result_panel.footer = "ISRC: ABC\nSource: test"
 		answer_view = QuizAnswerButtonView(1, result_panel)
 		_assert_limits(answer_view, "answer")
+		listen_url = "https://www.youtube.com/watch?v=JVSyQA1IATY"
+		answer_view.update_panel(result_panel, show_controls=False, listen_url=listen_url)
+		_assert_limits(answer_view, "answer-link")
+		answer_link_row = answer_view.to_components()[0]["components"][-1]
+		assert answer_link_row["type"] == int(discord.ComponentType.action_row)  # noqa: S101
+		assert answer_link_row["components"][0]["style"] == int(discord.ButtonStyle.link)  # noqa: S101
+		assert answer_link_row["components"][0]["url"] == listen_url  # noqa: S101
+		answer_view.update_panel(
+			components.PanelTemplates.info(title="Q", description="D"),
+			show_controls=True,
+			reset_controls=True,
+		)
+		_assert_limits(answer_view, "answer-reset")
 
 	# フィードバック問題選択 (26問以上)
 	tracks = [
