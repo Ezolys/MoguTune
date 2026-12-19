@@ -377,8 +377,39 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 			channel_id=2,
 		)
 		_assert_limits(end_view, "end")
+		end_payload = end_view.to_components()
+		assert len(end_payload) == 2  # noqa: S101, PLR2004
+		assert all(component["type"] == int(discord.ComponentType.container) for component in end_payload)  # noqa: S101
+		page_children = end_payload[0]["components"]
+		assert page_children[-2]["type"] == int(discord.ComponentType.action_row)  # noqa: S101
+		assert page_children[-1]["type"] == int(discord.ComponentType.action_row)  # noqa: S101
+		assert [button.get("emoji", {}).get("name") for button in page_children[-2]["components"]] == ["🔁"]  # noqa: S101
+		page_nav_row = page_children[-1]["components"]
+		assert len(page_nav_row) == 3  # noqa: S101, PLR2004
+		assert page_nav_row[0]["disabled"] is True  # noqa: S101
+		assert page_nav_row[2]["disabled"] is False  # noqa: S101
+		feedback_children = end_payload[1]["components"]
+		assert feedback_children[-1]["type"] == int(discord.ComponentType.action_row)  # noqa: S101
+		assert feedback_children[-1]["components"][0]["emoji"]["name"] == "📝"  # noqa: S101
 		end_view.page = 1
 		end_view._render()  # noqa: SLF001
+		page_payload = end_view.to_components()
+		assert len(page_payload) == 2  # noqa: S101, PLR2004
+		assert page_payload[0]["components"][-1]["components"][0]["disabled"] is False  # noqa: S101
+		assert page_payload[0]["components"][-1]["components"][2]["disabled"] is True  # noqa: S101
+		single_end_view = QuizEndView(
+			"https://example.com/playlist",
+			1,
+			[components.PanelTemplates.info(title="End", description="Ranking")],
+			feedback_notice=components.PanelTemplates.info(title="Feedback", description="Report"),
+			feedback_tracks=[],
+			guild_id=1,
+			channel_id=2,
+		)
+		_assert_limits(single_end_view, "end-single")
+		single_payload = single_end_view.to_components()
+		assert len(single_payload) == 2  # noqa: S101, PLR2004
+		assert len(single_payload[0]["components"]) == 2  # noqa: S101, PLR2004
 
 		# 出題結果 (サムネイル + フッター + 操作ボタン)
 		result_panel = components.PanelTemplates.success(title="Correct", description="Answer")

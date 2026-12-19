@@ -186,27 +186,20 @@ class QuizEndView(discord.ui.DesignerView):
 
 	def _render(self) -> None:
 		"""現在ページの終了パネルと操作ボタンを組み立てる"""
+		first_row = [self.replay_button]
+		if self.feedback_notice is None:
+			first_row.append(self.feedback_button)
+		page_controls = [discord.ui.ActionRow(*first_row)]
+		if len(self.panels) > 1:
+			self.prev_button.disabled = self.page == 0
+			self.next_button.disabled = self.page >= len(self.panels) - 1
+			self.page_button.label = f"{self.page + 1}/{len(self.panels)}"
+			page_controls.append(discord.ui.ActionRow(self.prev_button, self.page_button, self.next_button))
+
 		self.clear_items()
-		self.add_item(panel_container(self.panels[self.page]))
+		self.add_item(panel_container(self.panels[self.page], controls=page_controls))
 		if self.feedback_notice is not None:
-			self.add_item(panel_container(self.feedback_notice))
-
-		if len(self.panels) <= 1:
-			self.add_item(discord.ui.ActionRow(self.replay_button, self.feedback_button))
-			return
-
-		self.prev_button.disabled = self.page == 0
-		self.next_button.disabled = self.page >= len(self.panels) - 1
-		self.page_button.label = f"{self.page + 1}/{len(self.panels)}"
-		self.add_item(
-			discord.ui.ActionRow(
-				self.replay_button,
-				self.feedback_button,
-				self.prev_button,
-				self.page_button,
-				self.next_button,
-			)
-		)
+			self.add_item(panel_container(self.feedback_notice, controls=[discord.ui.ActionRow(self.feedback_button)]))
 
 	async def replay_button_callback(self, interaction: discord.Interaction) -> None:
 		await _replay_from_view(self, interaction)
