@@ -10,6 +10,7 @@ from mogutune_core.models import Player
 from pycord.localizer import t
 
 from mogutune import leaderboard
+from mogutune.about import collect_backend_lines, format_backend_field
 from mogutune.app import App
 from mogutune.client import client
 from mogutune.debug_logger import DebugLogger
@@ -43,6 +44,11 @@ class GeneralCommands(discord.Cog):
 			embed.add_field(
 				name="Version",
 				value=f"`{App.VERSION_STRING}` (`{App.get_git_commit_hash()[0:7]}`)",
+			)
+			embed.add_field(
+				name="Backends",
+				value=format_backend_field(await collect_backend_lines(list(client.sl_client.nodes))),
+				inline=False,
 			)
 			embed.add_field(
 				name="Developer",

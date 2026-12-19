@@ -87,3 +87,7 @@ class Storage(Protocol):
 	async def set_maintenance_state(self, *, enabled: bool, updated_by: str, message: str | None) -> None:
 		"""メンテナンス状態を更新する"""
 		...
+
+	async def get_dashboard_info(self) -> dict[str, object] | None:
+		"""ダッシュボードが起動時に保存したバージョン情報を取得する"""
+		...

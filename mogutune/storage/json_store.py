@@ -330,6 +330,10 @@ class JsonStorage:
 
 		await self._commit(mutate)
 
+	async def get_dashboard_info(self) -> dict[str, object] | None:
+		"""ダッシュボードは JSON モードでは使えないため常に None"""
+		return None
+
 
 async def _self_check() -> None:
 	"""JSON ストレージの自己チェック"""

@@ -133,3 +133,7 @@ class MongoStorage:
 			{"$set": {"enabled": enabled, "message": message, "updated_by": updated_by, "updated_at": now}},
 			upsert=True,
 		)
+
+	async def get_dashboard_info(self) -> dict[str, object] | None:
+		"""ダッシュボードが起動時に保存したバージョン情報を取得する"""
+		return await DBManager.db.get_collection("bot_state").find_one({"_id": "dashboard"})

@@ -97,6 +97,31 @@ class YTMostReplayedAPI:
 		return {}
 
 	@classmethod
+	async def get_backend_version(cls) -> dict | None:
+		"""バックエンド API と解析ワーカーのバージョンを取得する (未設定・失敗時は None)"""
+		if not getenv("BACKEND_API_URL", "").strip():
+			return None
+		try:
+			res = await cls.cl.get(
+				cls._API_URL + "version",
+				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
+				timeout=1.5,
+			)
+			if res.status_code == 200:  # noqa: PLR2004
+				d = res.json()
+				info = d.get("info")
+				data = d.get("data")
+				worker = data.get("worker") if isinstance(data, dict) else None
+				return {
+					"api": info.get("version") if isinstance(info, dict) else None,
+					"worker": worker if isinstance(worker, dict) else None,
+				}
+			logger.warning("バックエンドバージョン取得失敗 - ステータスコード: %s", res.status_code)
+		except Exception:
+			logger.debug("バックエンドバージョン取得失敗", exc_info=True)
+		return None
+
+	@classmethod
 	async def get_analysis_status(cls, urls: list[str], *, timeout_seconds: float = 2) -> dict | None:
 		"""サビ解析の完了状況を取得する (失敗時は None)"""
 		logger.debug("サビ解析ステータス取得")
