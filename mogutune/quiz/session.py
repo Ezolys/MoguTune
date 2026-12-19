@@ -1232,6 +1232,7 @@ class QuizSession:
 
 			# 表示するプレイリスト名のテキストを生成 (URLはプレイリストボタンで開く)
 			playlist_title = playlist_title_prefix + ": **" + tracks.name + "**"
+			playlist_line = f"- {playlist_title}"
 			playlist_url = query if query.startswith(("http://", "https://")) else None
 
 			# プレイヤー一覧の表示上限 (開始・解析パネルの合計が V2 の文字数上限に収まるようにする)
@@ -1249,8 +1250,8 @@ class QuizSession:
 			lufs_reserve = len("\n\n" + t("msg.q.init.lufs_progress", 9999, 9999))
 			fixed_text_budget = (
 				info_heading_len
-				+ 2
-				+ len(t("msg.q.init.description", playlist_title, q_count, ""))
+				+ len(playlist_line)
+				+ len(t("msg.q.init.description_body", q_count, ""))
 				+ len(ready_hint)
 				+ lufs_reserve
 				+ analysis_heading_len
@@ -1273,7 +1274,7 @@ class QuizSession:
 			edit_lock = asyncio.Lock()
 
 			def _render_panels() -> list[Panel]:
-				desc = t("msg.q.init.description", playlist_title, q_count, str(ui_state["players"])) + ready_hint
+				desc = t("msg.q.init.description_body", q_count, str(ui_state["players"])) + ready_hint
 				if ui_state["lufs"]:
 					desc += "\n\n" + str(ui_state["lufs"])
 				info_panel = PanelTemplates.info(
@@ -1281,6 +1282,8 @@ class QuizSession:
 					description=desc,
 					icon="▶️",
 				)
+				info_panel.thumbnail_text = playlist_line
+				info_panel.thumbnail_text_first = True
 				if tracks.artwork:
 					info_panel.thumbnail_url = tracks.artwork
 				analysis = str(ui_state["analysis"])

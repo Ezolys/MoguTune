@@ -150,6 +150,7 @@ class Panel:
 	colour: discord.Colour | None = None
 	thumbnail_url: str | None = None
 	thumbnail_text: str = ""
+	thumbnail_text_first: bool = False
 	footer: str = ""
 
 	def copy(self) -> Panel:
@@ -232,7 +233,7 @@ def _panel_texts(panel: Panel) -> tuple[str, str, str, str]:
 	"""パネルの (見出し, 本文, 画像横テキスト, フッター) を返す (TextDisplay の上限内に収める)"""
 	heading = _heading_text(panel)
 	footer_text = _footer_text(panel)
-	thumbnail_text = panel.thumbnail_text if panel.thumbnail_url and panel.thumbnail_text else ""
+	thumbnail_text = panel.thumbnail_text
 	if thumbnail_text:
 		remaining = max(0, MAX_TEXT_DISPLAY_CHARS - len(heading) - len(footer_text))
 		thumbnail_text = truncate_text(thumbnail_text, remaining)
@@ -255,17 +256,27 @@ def panel_container(
 	items: list[discord.ui.ViewItem] = []
 
 	heading, description, thumbnail_text, footer_text = _panel_texts(panel)
-	if thumbnail_text and panel.thumbnail_url:
-		if heading:
-			items.append(discord.ui.TextDisplay(heading))
-		if description:
-			items.append(discord.ui.TextDisplay(description))
-		items.append(
+	if thumbnail_text:
+		thumbnail_section = (
 			discord.ui.Section(
 				discord.ui.TextDisplay(thumbnail_text),
 				accessory=_SizedThumbnail(panel.thumbnail_url, size=THUMBNAIL_SIZE_LARGE),
 			)
+			if panel.thumbnail_url
+			else discord.ui.TextDisplay(thumbnail_text)
 		)
+		if panel.thumbnail_text_first:
+			if heading:
+				items.append(discord.ui.TextDisplay(heading))
+			items.append(thumbnail_section)
+			if description:
+				items.append(discord.ui.TextDisplay(description))
+		else:
+			if heading:
+				items.append(discord.ui.TextDisplay(heading))
+			if description:
+				items.append(discord.ui.TextDisplay(description))
+			items.append(thumbnail_section)
 	elif panel.thumbnail_url and heading:
 		items.append(
 			discord.ui.Section(
@@ -466,6 +477,8 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		playlist_artwork = "https://example.com/playlist.jpg"
 		start_panel = components.PanelTemplates.info(title="Quiz", description="Players")
 		start_panel.thumbnail_url = playlist_artwork
+		start_panel.thumbnail_text = "- Playlist: **My Playlist**"
+		start_panel.thumbnail_text_first = True
 		start_view = QuizReadyButtonView(
 			1,
 			[start_panel],
@@ -474,16 +487,19 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		_assert_limits(start_view, "start")
 		start_payload = start_view.to_components()
 		info_children = start_payload[0]["components"]
-		assert info_children[0]["type"] == int(discord.ComponentType.section)  # noqa: S101
-		assert info_children[0]["components"][0]["content"] == "## :information_source: Quiz"  # noqa: S101
-		assert info_children[0]["accessory"]["media"]["url"] == playlist_artwork  # noqa: S101
-		assert info_children[0]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
-		assert info_children[1]["content"] == "Players"  # noqa: S101
+		assert info_children[0]["content"] == "## :information_source: Quiz"  # noqa: S101
+		assert info_children[1]["type"] == int(discord.ComponentType.section)  # noqa: S101
+		assert info_children[1]["components"][0]["content"] == "- Playlist: **My Playlist**"  # noqa: S101
+		assert info_children[1]["accessory"]["media"]["url"] == playlist_artwork  # noqa: S101
+		assert info_children[1]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
+		assert info_children[2]["content"] == "Players"  # noqa: S101
 		info_link_row = info_children[-1]
 		assert info_link_row["type"] == int(discord.ComponentType.action_row)  # noqa: S101
 		assert info_link_row["components"][0]["url"] == playlist_url  # noqa: S101
 		start_panel_updated = components.PanelTemplates.info(title="Quiz", description="Players2")
 		start_panel_updated.thumbnail_url = playlist_artwork
+		start_panel_updated.thumbnail_text = "- Playlist: **My Playlist**"
+		start_panel_updated.thumbnail_text_first = True
 		start_view.update_panels(
 			[start_panel_updated],
 			show_controls=False,
@@ -492,8 +508,19 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		start_payload = start_view.to_components()
 		assert len(start_payload) == 1  # noqa: S101
 		start_children = start_payload[0]["components"]
-		assert start_children[0]["accessory"]["media"]["url"] == playlist_artwork  # noqa: S101
-		assert start_payload[0]["components"][-1]["components"][0]["url"] == playlist_url  # noqa: S101
+		assert start_children[0]["content"] == "## :information_source: Quiz"  # noqa: S101
+		assert start_children[1]["accessory"]["media"]["url"] == playlist_artwork  # noqa: S101
+		assert start_children[2]["content"] == "Players2"  # noqa: S101
+		assert start_children[-1]["components"][0]["url"] == playlist_url  # noqa: S101
+
+		# 画像なしでもプレイリスト名の行は表示される
+		no_art_panel = components.PanelTemplates.info(title="Quiz", description="Players")
+		no_art_panel.thumbnail_text = "- Playlist: **No Art**"
+		no_art_panel.thumbnail_text_first = True
+		no_art_children = components.panel_view(no_art_panel).to_components()[0]["components"]
+		assert no_art_children[0]["content"] == "## :information_source: Quiz"  # noqa: S101
+		assert no_art_children[1]["content"] == "- Playlist: **No Art**"  # noqa: S101
+		assert no_art_children[2]["content"] == "Players"  # noqa: S101
 
 		# 終了メッセージ (ページ + フィードバック案内 + 操作ボタン)
 		end_view = QuizEndView(
