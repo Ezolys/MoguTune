@@ -48,6 +48,8 @@ class TrackCollection:
 	tracks: list[SonoPlayable]
 	name: str
 	plugin_info: dict | None = None
+	artwork: str | None = None
+	"""プレイリスト/アルバムのジャケット画像 URL"""
 
 
 def to_core_track(track: SonoPlayable) -> CoreTrack:

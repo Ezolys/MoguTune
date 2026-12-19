@@ -463,23 +463,36 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 	with patch.object(quiz_session_manager, "get_session", return_value=_Session()):
 		# 開始メッセージ (情報・解析状況の2パネル + 準備完了ボタン)
 		playlist_url = "https://www.youtube.com/playlist?list=PL123"
+		playlist_artwork = "https://example.com/playlist.jpg"
+		start_panel = components.PanelTemplates.info(title="Quiz", description="Players")
+		start_panel.thumbnail_url = playlist_artwork
 		start_view = QuizReadyButtonView(
 			1,
-			[components.PanelTemplates.info(title="Quiz", description="Players")],
+			[start_panel],
 			playlist_url=playlist_url,
 		)
 		_assert_limits(start_view, "start")
 		start_payload = start_view.to_components()
-		info_link_row = start_payload[0]["components"][-1]
+		info_children = start_payload[0]["components"]
+		assert info_children[0]["type"] == int(discord.ComponentType.section)  # noqa: S101
+		assert info_children[0]["components"][0]["content"] == "## :information_source: Quiz"  # noqa: S101
+		assert info_children[0]["accessory"]["media"]["url"] == playlist_artwork  # noqa: S101
+		assert info_children[0]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
+		assert info_children[1]["content"] == "Players"  # noqa: S101
+		info_link_row = info_children[-1]
 		assert info_link_row["type"] == int(discord.ComponentType.action_row)  # noqa: S101
 		assert info_link_row["components"][0]["url"] == playlist_url  # noqa: S101
+		start_panel_updated = components.PanelTemplates.info(title="Quiz", description="Players2")
+		start_panel_updated.thumbnail_url = playlist_artwork
 		start_view.update_panels(
-			[components.PanelTemplates.info(title="Quiz", description="Players2")],
+			[start_panel_updated],
 			show_controls=False,
 		)
 		_assert_limits(start_view, "start-no-controls")
 		start_payload = start_view.to_components()
 		assert len(start_payload) == 1  # noqa: S101
+		start_children = start_payload[0]["components"]
+		assert start_children[0]["accessory"]["media"]["url"] == playlist_artwork  # noqa: S101
 		assert start_payload[0]["components"][-1]["components"][0]["url"] == playlist_url  # noqa: S101
 
 		# 終了メッセージ (ページ + フィードバック案内 + 操作ボタン)

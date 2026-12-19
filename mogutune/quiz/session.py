@@ -1281,6 +1281,8 @@ class QuizSession:
 					description=desc,
 					icon="▶️",
 				)
+				if tracks.artwork:
+					info_panel.thumbnail_url = tracks.artwork
 				analysis = str(ui_state["analysis"])
 				if ui_state["analysis_done"]:
 					analysis_icon = "✅"

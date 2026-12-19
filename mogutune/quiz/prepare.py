@@ -240,6 +240,7 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 			tracks=playlist_result.tracks,
 			name=playlist_result.name,
 			plugin_info=playlist_result.extras,
+			artwork=playlist_result.artwork or (playlist_result.tracks[0].artwork if playlist_result.tracks else None),
 		)
 
 		# クイズセッションを新規作成
