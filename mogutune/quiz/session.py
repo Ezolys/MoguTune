@@ -429,9 +429,12 @@ class QuizSession:
 
 	@staticmethod
 	def set_track_artwork(panel: Panel, track: SonoPlayable | None) -> Panel:
-		"""トラックのジャケット画像をパネルのサムネイルへ設定する"""
+		"""トラックのジャケット画像をパネルへ設定し、曲名行を画像横へ分離する"""
 		if track is not None and track.artwork is not None:
 			panel.thumbnail_url = track.artwork
+			parts = panel.description.rsplit("\n\n", 1)
+			if len(parts) == 2 and all(parts):  # noqa: PLR2004
+				panel.description, panel.thumbnail_text = parts[0], parts[1]
 		return panel
 
 	@staticmethod

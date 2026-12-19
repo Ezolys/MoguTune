@@ -149,6 +149,7 @@ class Panel:
 	icon: str = ""
 	colour: discord.Colour | None = None
 	thumbnail_url: str | None = None
+	thumbnail_text: str = ""
 	footer: str = ""
 
 	def copy(self) -> Panel:
@@ -227,15 +228,22 @@ def _footer_text(panel: Panel) -> str:
 	return "\n".join(f"-# {line}" for line in panel.footer.splitlines())
 
 
-def _panel_texts(panel: Panel) -> tuple[str, str, str]:
-	"""パネルの (見出し, 本文, フッター) テキストを返す (TextDisplay の上限内に収める)"""
+def _panel_texts(panel: Panel) -> tuple[str, str, str, str]:
+	"""パネルの (見出し, 本文, 画像横テキスト, フッター) を返す (TextDisplay の上限内に収める)"""
 	heading = _heading_text(panel)
 	footer_text = _footer_text(panel)
+	thumbnail_text = panel.thumbnail_text if panel.thumbnail_url and panel.thumbnail_text else ""
+	if thumbnail_text:
+		remaining = max(0, MAX_TEXT_DISPLAY_CHARS - len(heading) - len(footer_text))
+		thumbnail_text = truncate_text(thumbnail_text, remaining)
+		description_budget = remaining - len(thumbnail_text)
+		description = truncate_text(panel.description, max(0, description_budget)) if panel.description else ""
+		return heading, description, thumbnail_text, footer_text
 	split = bool(panel.thumbnail_url and heading)
 	separator = 0 if split else (2 if heading and panel.description else 0)
 	description_budget = MAX_TEXT_DISPLAY_CHARS - len(heading) - len(footer_text) - separator
 	description = truncate_text(panel.description, max(0, description_budget)) if panel.description else ""
-	return heading, description, footer_text
+	return heading, description, "", footer_text
 
 
 def panel_container(
@@ -246,8 +254,19 @@ def panel_container(
 	"""Panel の内容を1つの Container として組み立てる"""
 	items: list[discord.ui.ViewItem] = []
 
-	heading, description, footer_text = _panel_texts(panel)
-	if panel.thumbnail_url and heading:
+	heading, description, thumbnail_text, footer_text = _panel_texts(panel)
+	if thumbnail_text and panel.thumbnail_url:
+		if heading:
+			items.append(discord.ui.TextDisplay(heading))
+		if description:
+			items.append(discord.ui.TextDisplay(description))
+		items.append(
+			discord.ui.Section(
+				discord.ui.TextDisplay(thumbnail_text),
+				accessory=_SizedThumbnail(panel.thumbnail_url, size=THUMBNAIL_SIZE_LARGE),
+			)
+		)
+	elif panel.thumbnail_url and heading:
 		items.append(
 			discord.ui.Section(
 				discord.ui.TextDisplay(heading),
@@ -356,6 +375,23 @@ async def _self_check() -> None:  # noqa: PLR0915
 	assert thumb_view.to_components()[0]["components"][0]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
 	assert count_components(thumb_view.to_components()) <= MAX_COMPONENTS  # noqa: S101
 	assert text_display_length(thumb_view.to_components()) <= MAX_TEXT_DISPLAY_CHARS  # noqa: S101
+
+	# thumbnail_text 指定時は見出し・本文の下に曲名行用 Section を配置する
+	song_panel = PanelTemplates.success(title="Done", description="Answerer: @user")
+	song_panel.thumbnail_url = "https://example.com/art.png"
+	song_panel.thumbnail_text = "☑️ Answer: **Song**"
+	song_panel.footer = "Source: test"
+	song_view = panel_view(song_panel)
+	song_children = song_view.to_components()[0]["components"]
+	assert song_children[0]["content"] == "## :white_check_mark: Done"  # noqa: S101
+	assert song_children[1]["content"] == "Answerer: @user"  # noqa: S101
+	assert song_children[2]["type"] == int(discord.ComponentType.section)  # noqa: S101
+	assert song_children[2]["components"][0]["content"] == "☑️ Answer: **Song**"  # noqa: S101
+	assert song_children[2]["accessory"]["type"] == int(discord.ComponentType.thumbnail)  # noqa: S101
+	assert song_children[2]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
+	assert song_children[3]["type"] == int(discord.ComponentType.separator)  # noqa: S101
+	assert song_children[4]["content"] == "-# Source: test"  # noqa: S101
+	assert text_display_length(song_view.to_components()) <= MAX_TEXT_DISPLAY_CHARS  # noqa: S101
 
 	# リンクボタン (http(s) の有効なURLのみ)
 	listen_button = link_button("聴く", "https://www.youtube.com/watch?v=JVSyQA1IATY", emoji="🎧")
@@ -494,9 +530,14 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		assert len(single_payload) == 2  # noqa: S101, PLR2004
 		assert len(single_payload[0]["components"]) == 2  # noqa: S101, PLR2004
 
-		# 出題結果 (サムネイル + フッター + 操作ボタン)
-		result_panel = components.PanelTemplates.success(title="Correct", description="Answer")
-		result_panel.thumbnail_url = "https://example.com/art.png"
+		# 出題結果 (曲名行横のサムネイル + フッター + 操作ボタン)
+		result_panel = components.PanelTemplates.success(title="Correct", description="解答者: @user\n\n☑️ 答え: **Song**")
+		result_panel = QuizSession.set_track_artwork(
+			result_panel,
+			SimpleNamespace(artwork="https://example.com/art.png"),
+		)
+		assert result_panel.description == "解答者: @user"  # noqa: S101
+		assert result_panel.thumbnail_text == "☑️ 答え: **Song**"  # noqa: S101
 		result_panel.footer = "ISRC: ABC\nSource: test"
 		answer_view = QuizAnswerButtonView(1, result_panel)
 		_assert_limits(answer_view, "answer")
@@ -508,9 +549,12 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		assert answer_link_row["components"][0]["style"] == int(discord.ButtonStyle.link)  # noqa: S101
 		assert answer_link_row["components"][0]["url"] == listen_url  # noqa: S101
 		answer_children = answer_view.to_components()[0]["components"]
-		assert answer_children[0]["components"][0]["content"] == "## :white_check_mark: Correct"  # noqa: S101
-		assert answer_children[0]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
-		assert answer_children[1]["content"] == "Answer"  # noqa: S101
+		assert answer_children[0]["content"] == "## :white_check_mark: Correct"  # noqa: S101
+		assert answer_children[1]["content"] == "解答者: @user"  # noqa: S101
+		assert answer_children[2]["type"] == int(discord.ComponentType.section)  # noqa: S101
+		assert answer_children[2]["components"][0]["content"] == "☑️ 答え: **Song**"  # noqa: S101
+		assert answer_children[2]["accessory"]["size"] == THUMBNAIL_SIZE_LARGE  # noqa: S101
+		assert answer_children[2]["accessory"]["media"]["url"] == "https://example.com/art.png"  # noqa: S101
 		answer_view.update_panel(
 			components.PanelTemplates.info(title="Q", description="D"),
 			show_controls=True,
