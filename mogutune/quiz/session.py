@@ -1092,13 +1092,11 @@ class QuizSession:
 			self.progression_mode = Mode(settings.progression_mode)
 			self.vote_progression = VoteProgression(threshold_ratio=0.5) if self.progression_mode is Mode.VOTE else None
 
-			# 送信権限チェック（VCテキストチャットへの送信可否）
+			# 送信権限チェック（VCテキストチャットへの送信可否。V2 コンポーネントは embed_links 不要）
 			try:
 				missing = check_voice_permissions(self.voice_channel)
-				send_missing = [m for m in missing if m in ("send_messages", "embed_links")]
-				if send_missing:
-					descs = [t(f"cmd.play.error.missing_permissions.{m}", self.voice_channel.mention) for m in send_missing]
-					description = "\n".join(descs)
+				if "send_messages" in missing:
+					description = t("cmd.play.error.missing_permissions.send_messages", self.voice_channel.mention)
 					try:
 						tc = self._get_text_channel()
 						if tc is not None:

@@ -208,25 +208,18 @@ def panel_view(
 	return discord.ui.DesignerView(panel_container(panel, controls=controls), timeout=timeout)
 
 
-async def _self_check() -> None:
+async def _self_check() -> None:  # noqa: PLR0915
 	"""レンダリングと文字数上限の自己チェック"""
+	import importlib.resources  # noqa: PLC0415
+	import json  # noqa: PLC0415
 	from types import SimpleNamespace  # noqa: PLC0415
 
 	from pycord.localizer import I18n  # noqa: PLC0415
 
-	# ロケール未初期化でもテンプレートを検証できるよう最小の I18n を用意する
-	i18n = I18n(
-		SimpleNamespace(before_invoke=lambda _callback: None),
-		ja={
-			"strings": {
-				"embed.success.title": "完了",
-				"embed.warning.title": "警告",
-				"embed.error.title": "エラー",
-				"embed.internal_error.title": "内部エラー",
-				"embed.internal_error.description": "内部エラーが発生しました。",
-			}
-		},
-	)
+	# 実際のロケールを読み込み、各画面の自己チェックでも同じ文言を使う
+	locale_file = importlib.resources.files("mogutune_core") / "locales" / "ja.json"
+	locale_data = json.loads(locale_file.read_text(encoding="utf-8"))
+	i18n = I18n(SimpleNamespace(before_invoke=lambda _callback: None), ja=locale_data)
 	i18n.current_locale = "ja"
 
 	# truncate_text
@@ -283,7 +276,116 @@ async def _self_check() -> None:
 	assert text_display_length(long_view.to_components()) <= MAX_TEXT_DISPLAY_CHARS  # noqa: S101
 	assert "…" in long_view.to_components()[0]["components"][0]["content"]  # noqa: S101
 
+	await _integration_self_check()
 	print("components self-check passed")  # noqa: T201
+
+
+async def _integration_self_check() -> None:
+	"""代表的な画面のV2レンダリングがコンポーネント数・文字数上限内であることを確認する"""
+	from types import SimpleNamespace  # noqa: PLC0415
+	from unittest.mock import patch  # noqa: PLC0415
+
+	from mogutune_core import Mode  # noqa: PLC0415
+
+	from mogutune import components  # noqa: PLC0415
+	from mogutune.cogs.commands.dev import _build_node_containers  # noqa: PLC0415
+	from mogutune.cogs.commands.playlists import PresetListView  # noqa: PLC0415
+	from mogutune.quiz.feedback import FeedbackTrack, QuizFeedbackQuestionSelectView  # noqa: PLC0415
+	from mogutune.quiz.manager import quiz_session_manager  # noqa: PLC0415
+	from mogutune.quiz.session import QuizSession  # noqa: PLC0415
+	from mogutune.quiz.views import QuizAnswerButtonView, QuizEndView, QuizReadyButtonView  # noqa: PLC0415
+
+	def _assert_limits(view: discord.ui.DesignerView, label: str) -> None:
+		payload = view.to_components()
+		component_count = count_components(payload)
+		text_length = text_display_length(payload)
+		assert component_count <= MAX_COMPONENTS, (label, component_count)  # noqa: S101
+		assert text_length <= MAX_TEXT_DISPLAY_CHARS, (label, text_length)  # noqa: S101
+		assert view.is_components_v2(), label  # noqa: S101
+
+	class _Roster:
+		def __init__(self) -> None:
+			self.players = [SimpleNamespace(id=1), SimpleNamespace(id=2)]
+
+	class _Session:
+		def __init__(self) -> None:
+			self.roster = _Roster()
+			self.start_after_analysis = False
+			self.ready_threshold = "majority"
+			self.progression_mode = Mode.HOST
+			self.vote_progression = None
+			self.current_q_number = 1
+			self.q_tracks_count = 2
+			self.owner = None
+
+	with patch.object(quiz_session_manager, "get_session", return_value=_Session()):
+		# 開始メッセージ (情報・解析状況の2パネル + 準備完了ボタン)
+		start_view = QuizReadyButtonView(1, [components.PanelTemplates.info(title="Quiz", description="Players")])
+		_assert_limits(start_view, "start")
+		start_view.update_panels(
+			[components.PanelTemplates.info(title="Quiz", description="Players2")],
+			show_controls=False,
+		)
+		_assert_limits(start_view, "start-no-controls")
+
+		# 終了メッセージ (ページ + フィードバック案内 + 操作ボタン)
+		end_view = QuizEndView(
+			"https://example.com/playlist",
+			2,
+			[
+				components.PanelTemplates.info(title="End", description="Ranking"),
+				components.PanelTemplates.info(title="End", description="Ranking2"),
+			],
+			feedback_notice=components.PanelTemplates.info(title="Feedback", description="Report"),
+			feedback_tracks=[],
+			guild_id=1,
+			channel_id=2,
+		)
+		_assert_limits(end_view, "end")
+		end_view.page = 1
+		end_view._render()  # noqa: SLF001
+
+		# 出題結果 (サムネイル + フッター + 操作ボタン)
+		result_panel = components.PanelTemplates.success(title="Correct", description="Answer")
+		result_panel.thumbnail_url = "https://example.com/art.png"
+		result_panel.footer = "ISRC: ABC\nSource: test"
+		answer_view = QuizAnswerButtonView(1, result_panel)
+		_assert_limits(answer_view, "answer")
+
+	# フィードバック問題選択 (26問以上)
+	tracks = [
+		FeedbackTrack(
+			number=number,
+			display_title=f"Song {number}",
+			title=f"Song {number}",
+			author="Artist",
+			uri="https://example.com/track",
+			identifier=None,
+			video_id=None,
+			source_name="youtube",
+		)
+		for number in range(1, 31)
+	]
+	feedback_view = QuizFeedbackQuestionSelectView(query="query", guild_id=1, channel_id=2, tracks=tracks)
+	_assert_limits(feedback_view, "feedback-select")
+
+	# プレイリスト一覧 (ページ送り)
+	preset_view = PresetListView(["page1", "page2"], 1)
+	_assert_limits(preset_view, "playlist-list")
+
+	# 終了メッセージのページ分割 (ページ + フィードバック案内の合計が4000文字以内)
+	session = QuizSession(guild_id=1, channel_id=2, pl=None, query="")
+	feedback_panel = session._feedback_notice_panel()  # noqa: SLF001
+	feedback_len = text_display_length([panel_container(feedback_panel).to_component_dict()])
+	question_lines = [f"{i}. `song` - nobody" for i in range(1, 201)]
+	for page in session._end_panels("rank", question_lines):  # noqa: SLF001
+		page_len = text_display_length([panel_container(page).to_component_dict()])
+		assert page_len + feedback_len <= MAX_TEXT_DISPLAY_CHARS, (page_len, feedback_len)  # noqa: S101
+
+	# ノード情報 (25件でもコンポーネント数・文字数上限内)
+	node_panels = [components.Panel(title=f"Node: n{i}", description="x" * 500) for i in range(25)]
+	node_containers = _build_node_containers(node_panels)
+	_assert_limits(discord.ui.DesignerView(*node_containers), "node-info")
 
 
 if __name__ == "__main__":
