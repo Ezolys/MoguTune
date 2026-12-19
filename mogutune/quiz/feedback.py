@@ -114,6 +114,7 @@ class QuizFeedbackModal(discord.ui.DesignerModal):
 			options=[
 				discord.RadioGroupOption(label=t("view.q.feedback.type.title"), value="title"),
 				discord.RadioGroupOption(label=t("view.q.feedback.type.chorus"), value="chorus"),
+				discord.RadioGroupOption(label=t("view.q.feedback.type.other"), value="other"),
 			],
 			required=True,
 		)
@@ -151,7 +152,7 @@ class QuizFeedbackModal(discord.ui.DesignerModal):
 			if not details:
 				await _send_error(interaction, t("view.q.feedback.empty_message"))
 				return
-			if report_type not in {"title", "chorus"}:
+			if report_type not in {"title", "chorus", "other"}:
 				await _send_error(interaction, t("view.q.feedback.failed"))
 				return
 
