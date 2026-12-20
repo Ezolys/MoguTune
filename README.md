@@ -432,8 +432,8 @@ JSONモードの注意点:
 
 ## 📚 関連リポジトリー
 
-ロジック部分のコードは[こっち](https://github.com/Ezolys/MoguTune-Core)に分離してあります。
-管理ダッシュボードは[こっち](https://github.com/Ezolys/MoguTune-Dashboard)に分離してあります。
+- [Core](https://github.com/Ezolys/MoguTune-Core)
+- [Dashboard](https://github.com/Ezolys/MoguTune-Dashboard)
 
 
 ## 📜 ライセンス
