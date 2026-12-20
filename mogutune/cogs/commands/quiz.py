@@ -11,6 +11,7 @@ from mogutune.components import PanelTemplates, panel_view
 from mogutune.debug_logger import DebugLogger
 from mogutune.localizations import Localization
 from mogutune.quiz import prepare_play, quiz_session_manager
+from mogutune.quiz.start_modal import QuizStartModal
 from mogutune.storage import storage
 from mogutune.url_query_labels import get_url_autocomplete_choice
 
@@ -95,14 +96,7 @@ class QuizCommands(discord.Cog):
 		# メッセージからURLを抽出
 		url_pattern = r"https?://[\w/:%#\$&\?\(\)~\.=\+\-]+"
 		match = re.search(url_pattern, message.content)
-		if not match:
-			await ctx.respond(
-				view=panel_view(PanelTemplates.error(description=t("ctxcmd.play.no_valid_url"))),
-				ephemeral=True,
-			)
-			return
-
-		await self.play(ctx, match.group(0), 10)
+		await ctx.response.send_modal(QuizStartModal(default_url=match.group(0) if match else ""))
 
 	@commands.slash_command()
 	@discord.guild_only()
@@ -111,7 +105,7 @@ class QuizCommands(discord.Cog):
 	async def play(
 		self,
 		ctx: discord.ApplicationContext,
-		query: discord.Option(str, required=True, autocomplete=get_presets),  # pyright: ignore[reportInvalidTypeForm]
+		query: discord.Option(str, required=False, autocomplete=get_presets),  # pyright: ignore[reportInvalidTypeForm]
 		# preset: discord.Option(
 		# 	str,
 		# 	required=False,
@@ -138,6 +132,11 @@ class QuizCommands(discord.Cog):
 					)
 				)
 			)
+			return
+
+		# URLが指定されていない場合はモーダルを表示
+		if not query:
+			await ctx.response.send_modal(QuizStartModal(default_q_count=q_count))
 			return
 
 		# クイズを開始
