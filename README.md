@@ -56,22 +56,30 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 ### クイズの開始
 
-任意のVCに接続して `/play` コマンドを実行すると、コマンド実行者がその時参加していたVC内のメンバーを参加者としたクイズの準備が始まります。URLを指定せずに実行すると、URLと問題数を入力するクイズ開始モーダルが表示されます。
+任意のVCに接続して `/play` コマンドを実行すると、URLと問題数を入力するモーダルが表示されます。
+
+プレイリストやアルバムのURLを入力して `送信` を押すと、コマンド実行者がその時参加していたVC内のメンバーを参加者としたクイズの準備が始まります。
+
+> URLを含むメッセージを右クリックして「アプリ」→「クイズをプレイ」を選ぶことでもクイズを開始できます。
+
+<img alt="image" src="./resources/images/preview/MoguTune_Preview_Play_20261220_2.jpg" />
+
+
+`/play` コマンドの引数でURLと問題数を指定してそのままクイズを開始することも可能です。
+
+<img alt="image" src="./resources/images/preview/MoguTune_Preview_Play_20261220_1.jpg" />
+
 
 「準備完了」ボタンを押すと参加の意思表示になり、デフォルトでは参加者の過半数が準備完了するとクイズが開始されます。 (設定で変更可能)
 
 クイズの途中でVCに参加した場合は次の問題から参加者に追加され、退出した場合は参加者から外れます。
 
-> メッセージを右クリックして「アプリ」→「クイズをプレイ」を選ぶと、URLが入力された状態のクイズ開始モーダルが表示されます。
-
 <img alt="image" src="./resources/images/preview/MoguTune_Preview_Overview_20261220_1.jpg" />
 
----
 
+> 解答ボタン等のメッセージは、コマンドを実行したテキストチャンネルに関係なく、コマンド実行者が参加しているVC内のテキストチャットに送信されます。
 
-解答ボタン等のメッセージは、コマンドを実行したテキストチャンネルに関係なく、コマンド実行者が参加しているVC内のテキストチャットに送信されます。
-
-<img alt="image" src="https://github.com/user-attachments/assets/c143b9d7-275f-4a8a-babd-4ce604fb5b4c" />
+> <img alt="image" src="https://github.com/user-attachments/assets/c143b9d7-275f-4a8a-babd-4ce604fb5b4c" />
 
 
 ### 解答
