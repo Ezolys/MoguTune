@@ -1,5 +1,5 @@
 <div align="center">
-<img width="1920" height="960" alt="MoguTune_Banner_GitHub" src="https://github.com/user-attachments/assets/623376e1-7643-4903-bd74-03b4e03f45ae" />
+<img alt="MoguTune_Banner_GitHub" src="./resources/images/logo/MoguTune_Banner.jpg" />
 </div>
 
 <p align="center">
@@ -64,14 +64,14 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 > URLを含むメッセージを右クリックして「アプリ」→「クイズをプレイ」を選ぶことでもクイズを開始できます。
 
-<img width="1716" height="797" alt="image" src="https://github.com/user-attachments/assets/424b1c31-0a0d-4862-ba30-8048c1014844" />
+<img alt="image" src="./resources/images/preview/MoguTune_Preview_Overview_20261220_1.jpg" />
 
 ---
 
 
 解答ボタン等のメッセージは、コマンドを実行したテキストチャンネルに関係なく、コマンド実行者が参加しているVC内のテキストチャットに送信されます。
 
-<img width="289" height="117" alt="image" src="https://github.com/user-attachments/assets/c143b9d7-275f-4a8a-babd-4ce604fb5b4c" />
+<img alt="image" src="https://github.com/user-attachments/assets/c143b9d7-275f-4a8a-babd-4ce604fb5b4c" />
 
 
 ### 解答
@@ -82,9 +82,9 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 間違えた場合は **お手つき状態** となり、次の人の解答が終わるまで解答できません。
 
-<img width="479" height="300" alt="image" src="https://github.com/user-attachments/assets/663bd280-ad10-46d3-a295-c356ae0fc0da" />
+<img alt="image" src="./resources/images/preview/MoguTune_Preview_A_20261220_1.jpg" />
 
-<img width="479" height="484" alt="image" src="https://github.com/user-attachments/assets/34b2f0f7-98d3-4aee-a38b-61586e6d9917" />
+<img alt="image" src="./resources/images/preview/MoguTune_Preview_A_20261220_2.jpg" />
 
 
 ### クイズの終了
@@ -95,16 +95,16 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 > `/end` を実行すると、クイズを強制的に終了することができます。この場合、ランキングは終了時点のスコアになります。
 
-<img width="436" height="473" alt="image" src="https://github.com/user-attachments/assets/b00fe5f4-a57d-4c28-913d-688ef078eee5" />
+<img alt="image" src="./resources/images/preview/MoguTune_Preview_Result_20261220_1.jpg" />
 
 
 ### 楽曲に関するフィードバック
 
 クイズのプレイ中、楽曲名やアーティスト名の表記が誤っていたり、サビの再生位置がずれていたりした場合は、クイズ終了後に表示される `フィードバックを送る` ボタンから報告のご協力をお願いします。
 
-<img width="471" height="334" alt="image" src="https://github.com/user-attachments/assets/e6c9e14e-641c-40cb-b823-f04baff68a26" />
+<img alt="image" src="./resources/images/preview/MoguTune_Preview_Feedback_20261220_1.jpg" />
 
-<img width="480" height="646" alt="image" src="https://github.com/user-attachments/assets/0c8880a0-f234-462e-b3f5-9db288181724" />
+<img alt="image" src="./resources/images/preview/MoguTune_Preview_Feedback_20261220_2.jpg" />
 
 
 ### 進行方式について
