@@ -1943,8 +1943,8 @@ class QuizSession:
 		)
 
 		try:
-			# ユーザーが解答するまで最大5秒待機
-			await asyncio.wait_for(self.ANSWERED.wait(), timeout=5.0)
+			# ユーザーが解答するまで最大7秒待機
+			await asyncio.wait_for(self.ANSWERED.wait(), timeout=7.0)
 		except TimeoutError:
 			# タイムアウトした場合 (解答がなかった場合)
 			logger.debug("- 解答なし: 不正解判定")
