@@ -1040,9 +1040,13 @@ class QuizSession:
 		if url is None:
 			url = track.uri
 		if not isinstance(url, str) or ("youtube.com" not in url and "youtu.be" not in url):
+			logger.debug("サビ位置取得対象外 (YouTube URL なし): uri=%s resolved=%s", track.uri, url)
 			return None
 		position = await YTMostReplayedAPI.get_chorus_info(url)
-		if not is_valid_chorus_position(position, getattr(track, "length", None)):
+		length = getattr(track, "length", None)
+		if not is_valid_chorus_position(position, length):
+			if position is not None:
+				logger.warning("サビ位置が曲長を超過: position=%s length=%s url=%s", position, length, url)
 			return None
 		return position
 

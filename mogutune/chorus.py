@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import traceback
 from os import getenv
 from typing import Any, ClassVar
 
@@ -30,16 +29,22 @@ class YTMostReplayedAPI:
 				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
 				timeout=3,
 			)
-			if res.status_code == 200:
-				d = res.json()
-				if d.get("data") is not None:
-					start_time = d["data"].get("start_time")
-					if start_time is not None:
-						# サビ頭からではなく2秒前から再生する
-						return max(int(start_time * 1000) - 2000, 0)
-		except Exception:
-			logger.error("Backend API 情報取得失敗")
-			logger.error(traceback.format_exc())
+			if res.status_code != 200:
+				logger.warning("Backend API /chorus 失敗: status=%s url=%s", res.status_code, youtube_url)
+				return None
+			d = res.json()
+			data = d.get("data")
+			if data is None:
+				logger.warning("Backend API /chorus: data なし url=%s", youtube_url)
+				return None
+			start_time = data.get("start_time")
+			if start_time is None:
+				logger.warning("Backend API /chorus: start_time なし url=%s", youtube_url)
+				return None
+			# サビ頭からではなく2秒前から再生する
+			return max(int(start_time * 1000) - 2000, 0)
+		except Exception as e:
+			logger.exception("Backend API 情報取得失敗: %s url=%s", type(e).__name__, youtube_url)
 		return None
 
 	@classmethod
