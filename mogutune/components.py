@@ -490,6 +490,7 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 			self.current_q_number = 1
 			self.q_tracks_count = 2
 			self.owner = None
+			self.START_VOTE_CHANGED = SimpleNamespace(set=lambda: None)
 
 	with patch.object(quiz_session_manager, "get_session", return_value=_Session()):
 		# 開始メッセージ (情報・解析状況の2パネル + 準備完了ボタン)
@@ -517,6 +518,8 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		vote_session.after_analysis_votes = {2}
 		assert vote_start_view._resolve_start_vote() is True  # noqa: S101, SLF001
 		assert vote_session.start_after_analysis is False  # noqa: S101
+		assert vote_start_view.ready_button.disabled is False  # noqa: S101
+		assert vote_start_view.after_analysis_button.disabled is False  # noqa: S101
 		vote_session2 = _Session()
 		vote_session2.progression_mode = Mode.VOTE
 		vote_session2.ready_votes = set()
@@ -526,6 +529,11 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		assert vote_start_view2._resolve_start_vote() is True  # noqa: S101, SLF001
 		assert vote_session2.start_after_analysis is True  # noqa: S101
 		assert vote_start_view2.after_analysis_button.label == t("view.q.ready_button.label.after_analysis_waiting")  # noqa: S101
+		# 開始待ち中に準備完了へ押し直すと待機を解除できる
+		vote_session2.ready_votes = {1, 2}
+		vote_session2.after_analysis_votes = set()
+		assert vote_start_view2._resolve_start_vote() is True  # noqa: S101, SLF001
+		assert vote_session2.start_after_analysis is False  # noqa: S101
 		start_payload = start_view.to_components()
 		info_children = start_payload[0]["components"]
 		assert info_children[0]["content"] == "## :information_source: Quiz"  # noqa: S101

@@ -340,12 +340,15 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 		after_analysis_votes = len(self.session.after_analysis_votes)
 		if not ready_threshold_met(ready_votes + after_analysis_votes, players, self.session.ready_threshold):
 			return False
-		if after_analysis_wins(ready_votes, after_analysis_votes):
-			self.session.start_after_analysis = True
+		after_wins = after_analysis_wins(ready_votes, after_analysis_votes)
+		if getattr(self.session, "playback_mode", "intro") != "chorus":
+			self.session.start_after_analysis = after_wins
+		if after_wins:
 			self.after_analysis_button.label = self._after_analysis_label(waiting=True)
 			self.after_analysis_button.style = discord.ButtonStyle.secondary
-		self.ready_button.disabled = True
-		self.after_analysis_button.disabled = True
+		else:
+			self.after_analysis_button.style = discord.ButtonStyle.primary
+		self.session.START_VOTE_CHANGED.set()
 		return True
 
 	# 準備完了ボタン

@@ -216,6 +216,8 @@ class QuizSession:
 
 	READY: asyncio.Event = field(default_factory=asyncio.Event)
 	"""準備完了待ちイベント"""
+	START_VOTE_CHANGED: asyncio.Event = field(default_factory=asyncio.Event)
+	"""開始待ち中に 2 択投票が変わったことを通知するイベント"""
 	READY_TIMEOUT_SECONDS: int = 90
 	"""準備完了待ちのタイムアウト (秒)"""
 	ANALYSIS_POLL_INTERVAL_SECONDS: float = 5.0
@@ -236,6 +238,8 @@ class QuizSession:
 	"""出題時の再生モード ("intro" | "chorus")"""
 	chorus_positions: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
 	"""chorus モードで取得したサビ再生位置 (曲URI -> ミリ秒)"""
+	analysis_urls: list[str] = field(default_factory=list, repr=False, compare=False)
+	"""開始時に解決したサビ解析状況の対象 URL (待機中の再解決による母数変動を防ぐ)"""
 	CHORUS_ANALYSIS_TIMEOUT_SECONDS: float = 300.0
 	"""chorus モードでサビ解析を待つ最大時間 (秒)"""
 	ready_votes: set[int] = field(default_factory=set)
@@ -780,6 +784,7 @@ class QuizSession:
 		self.answer_pause_position = 0
 		self.ready_votes.clear()
 		self.after_analysis_votes.clear()
+		self.START_VOTE_CHANGED.clear()
 		self.vote_progression = None
 		self.q_results = {}
 		self.participant_questions = {}
@@ -792,6 +797,7 @@ class QuizSession:
 		self.start_after_analysis = False
 		self.playback_mode = "intro"
 		self.chorus_positions = {}
+		self.analysis_urls = []
 
 	def cancel_next_fallback(self) -> None:
 		"""リプレイ終了後の自動進行タスクをキャンセルする"""
@@ -1208,7 +1214,7 @@ class QuizSession:
 				return
 			done = False
 			try:
-				line, done = await self._analysis_progress_line()
+				line, done = await self._analysis_progress_line(self.analysis_urls)
 				if line is not None:
 					self.analysis_state = "complete" if done else "progress"
 					state["analysis"] = line
@@ -1382,6 +1388,7 @@ class QuizSession:
 
 			# 出題対象のサビ解析状況 (取得できなければ None。先読みの /chorus と競合させないよう先に取得する)
 			urls = await self._resolved_youtube_urls()
+			self.analysis_urls = urls
 			status = await self._analysis_status(urls)
 			analysis_line, analysis_done = self._analysis_progress_line_from_status(status)
 			if analysis_done:
@@ -1551,15 +1558,27 @@ class QuizSession:
 				return False  # 待機中に end() された場合 (全員退出など)
 
 			# サビ解析終了後に開始が選ばれている場合は、解析が終わるまで開始を待つ
-			if self.start_after_analysis and self._analysis_in_progress():
+			while self.playing and self.start_after_analysis and self._analysis_in_progress():
 				if self.playback_mode == "chorus":
 					try:
 						await asyncio.wait_for(self.ANALYSIS_DONE.wait(), timeout=self.CHORUS_ANALYSIS_TIMEOUT_SECONDS)
 					except TimeoutError:
 						logger.warning("サビ解析待ちがタイムアウトしました")
 						self.analysis_state = "failed"
-				else:
-					await self.ANALYSIS_DONE.wait()
+					break
+				# 開始待ち中に投票が変わって「準備完了」が勝った場合は待機を解除する
+				self.START_VOTE_CHANGED.clear()
+				if not self.start_after_analysis or not self._analysis_in_progress():
+					break
+				analysis_wait = asyncio.create_task(self.ANALYSIS_DONE.wait())
+				vote_wait = asyncio.create_task(self.START_VOTE_CHANGED.wait())
+				try:
+					await asyncio.wait({analysis_wait, vote_wait}, return_when=asyncio.FIRST_COMPLETED)
+				finally:
+					for task in (analysis_wait, vote_wait):
+						if not task.done():
+							task.cancel()
+					await asyncio.gather(analysis_wait, vote_wait, return_exceptions=True)
 			if self.playback_mode == "chorus" and not poll_task.done():
 				poll_task.cancel()
 			if not self.playing:
