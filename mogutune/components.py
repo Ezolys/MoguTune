@@ -507,6 +507,10 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		)
 		_assert_limits(start_view, "start")
 		assert start_view.after_analysis_button.label == t("view.q.ready_button.label.after_analysis") + " (0/2)"  # noqa: S101
+		# セッションが消えている場合でも開始ビュー構築で落ちない (票数は 0 人表示)
+		with patch.object(quiz_session_manager, "get_session", return_value=None):
+			none_session_view = QuizReadyButtonView(1, [start_panel])
+		assert none_session_view.after_analysis_button.label == t("view.q.ready_button.label.after_analysis") + " (0/0)"  # noqa: S101
 		# 2 択投票では「サビ解析終了後に開始」ボタンにも票数を表示する
 		vote_session = _Session()
 		vote_session.progression_mode = Mode.VOTE

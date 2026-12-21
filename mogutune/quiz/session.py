@@ -1114,9 +1114,11 @@ class QuizSession:
 		urls: list[str],
 		state: dict[str, str | bool | int],
 		edit: Callable[[], Awaitable[None]],
+		*,
+		deadline: float,
 	) -> None:
-		"""指定 URL のサビ解析完了を待つ (タイムアウト・失敗・終了時は打ち切る)"""
-		if not urls or not self.playing:
+		"""指定 URL のサビ解析完了を待つ (期限切れ・失敗・終了時は打ち切る)"""
+		if not urls or not self.playing or time.monotonic() >= deadline:
 			return
 		state["analysis"] = ""
 		state["analysis_done"] = False
@@ -1126,7 +1128,6 @@ class QuizSession:
 			await edit()
 		except discord.errors.NotFound:
 			return
-		deadline = time.monotonic() + self.CHORUS_ANALYSIS_TIMEOUT_SECONDS
 		while self.playing:
 			try:
 				line, done = await self._analysis_progress_line(urls)
@@ -1170,6 +1171,8 @@ class QuizSession:
 		q_count: int,
 		state: dict[str, str | bool | int],
 		edit: Callable[[], Awaitable[None]],
+		*,
+		deadline: float,
 	) -> list[SonoPlayable]:
 		"""Chorus モードで出題可能な曲 (サビ位置取得済み) を q_count 曲選ぶ"""
 		selected: list[SonoPlayable] = []
@@ -1181,7 +1184,7 @@ class QuizSession:
 			if not first_batch:
 				urls = await self._resolved_youtube_urls(batch)
 				YTMostReplayedAPI.start_analysis_prefetch(urls)
-				await self._wait_analysis_for_urls(urls, state, edit)
+				await self._wait_analysis_for_urls(urls, state, edit, deadline=deadline)
 				if not self.playing:
 					break
 			positions = await self._fetch_chorus_positions(batch)
@@ -1558,10 +1561,11 @@ class QuizSession:
 				return False  # 待機中に end() された場合 (全員退出など)
 
 			# サビ解析終了後に開始が選ばれている場合は、解析が終わるまで開始を待つ
+			analysis_deadline = time.monotonic() + self.CHORUS_ANALYSIS_TIMEOUT_SECONDS
 			while self.playing and self.start_after_analysis and self._analysis_in_progress():
 				if self.playback_mode == "chorus":
 					try:
-						await asyncio.wait_for(self.ANALYSIS_DONE.wait(), timeout=self.CHORUS_ANALYSIS_TIMEOUT_SECONDS)
+						await asyncio.wait_for(self.ANALYSIS_DONE.wait(), timeout=max(analysis_deadline - time.monotonic(), 0))
 					except TimeoutError:
 						logger.warning("サビ解析待ちがタイムアウトしました")
 						self.analysis_state = "failed"
@@ -1597,7 +1601,7 @@ class QuizSession:
 				pass
 
 			if self.playback_mode == "chorus":
-				selected_tracks = await self._select_chorus_tracks(q_count, ui_state, _edit)
+				selected_tracks = await self._select_chorus_tracks(q_count, ui_state, _edit, deadline=analysis_deadline)
 				if not self.playing:
 					try:
 						await start_msg.delete()

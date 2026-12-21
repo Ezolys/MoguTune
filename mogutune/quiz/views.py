@@ -273,11 +273,6 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 		if self.session is None:
 			logger.error("%s.session is None", self.__class__.__name__)
 		players = len(self.session.roster.players) if self.session is not None else 0
-		waiting = (
-			self.session.start_after_analysis and getattr(self.session, "playback_mode", "intro") != "chorus"
-			if self.session is not None
-			else False
-		)
 
 		# 準備完了ボタン (ラベルに準備完了人数を表示)
 		self.ready_button = discord.ui.Button(
@@ -289,8 +284,8 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 
 		# サビ解析終了後に開始ボタン (押すと解析完了まで開始を待つ)
 		self.after_analysis_button = discord.ui.Button(
-			style=discord.ButtonStyle.secondary if waiting else discord.ButtonStyle.primary,
-			label=self._after_analysis_label(waiting=waiting),
+			style=discord.ButtonStyle.primary,
+			label=self._after_analysis_label(waiting=False),
 			emoji="⏳",
 		)
 		self.after_analysis_button.callback = self.after_analysis_button_callback
@@ -327,7 +322,7 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 		key = "view.q.ready_button.label.after_analysis_waiting" if waiting else "view.q.ready_button.label.after_analysis"
 		label = t(key)
 		if not waiting:
-			players = len(self.session.roster.players)
+			players = len(self.session.roster.players) if self.session is not None else 0
 			label += f" ({votes or 0}/{players})"
 		return label
 
@@ -354,10 +349,6 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 	# 準備完了ボタン
 	async def ready_button_callback(self, interaction: discord.Interaction) -> None:
 		logger.debug("準備完了ボタンクリック: %s", self.session_id)
-
-		# 二重押し対策 (edit 反映前に再入した場合は無視する)
-		if self.ready_button.disabled:
-			return
 
 		if interaction.user is None:
 			await interaction.respond(
@@ -412,10 +403,6 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 	# サビ解析終了後に開始ボタン
 	async def after_analysis_button_callback(self, interaction: discord.Interaction) -> None:
 		logger.debug("サビ解析終了後に開始ボタンクリック: %s", self.session_id)
-
-		# 二重押し対策 (edit 反映前に再入した場合は無視する)
-		if self.after_analysis_button.disabled:
-			return
 
 		if interaction.user is None:
 			await interaction.respond(
