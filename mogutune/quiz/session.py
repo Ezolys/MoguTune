@@ -1064,13 +1064,17 @@ class QuizSession:
 		"""サビ解析が進行中かどうか (状況未取得も進行中として扱う)"""
 		return self.analysis_state in ("unknown", "fetching", "progress")
 
-	async def _analysis_progress_line(self, urls: list[str] | None = None) -> tuple[str | None, bool]:
-		"""サビ解析状況を (進捗行, 完了フラグ) で返す (取得できなければ None, False)"""
+	async def _analysis_status(self, urls: list[str] | None = None) -> dict | None:
+		"""サビ解析状況を取得する (URL 未指定なら解決する。取得できなければ None)"""
 		if urls is None:
 			urls = await self._resolved_youtube_urls()
 		if not urls:
-			return None, False
-		status = await YTMostReplayedAPI.get_analysis_status(urls, timeout_seconds=self.ANALYSIS_STATUS_TIMEOUT_SECONDS)
+			return None
+		return await YTMostReplayedAPI.get_analysis_status(urls, timeout_seconds=self.ANALYSIS_STATUS_TIMEOUT_SECONDS)
+
+	@staticmethod
+	def _analysis_progress_line_from_status(status: dict | None) -> tuple[str | None, bool]:
+		"""サビ解析状況を (進捗行, 完了フラグ) で返す (取得できなければ None, False)"""
 		if not isinstance(status, dict):
 			return None, False
 		analyzed = status.get("analyzed")
@@ -1080,6 +1084,24 @@ class QuizSession:
 		if analyzed >= total:
 			return t("msg.q.init.analysis_complete", analyzed, total), True
 		return t("msg.q.init.analysis_progress", analyzed, total), False
+
+	async def _analysis_progress_line(self, urls: list[str] | None = None) -> tuple[str | None, bool]:
+		"""サビ解析状況を (進捗行, 完了フラグ) で返す (取得できなければ None, False)"""
+		return self._analysis_progress_line_from_status(await self._analysis_status(urls))
+
+	@staticmethod
+	def _unanalyzed_urls(status: dict | None) -> list[str]:
+		"""サビ解析状況の items から未解析曲の YouTube URL を返す"""
+		if not isinstance(status, dict):
+			return []
+		items = status.get("items")
+		if not isinstance(items, list):
+			return []
+		return [
+			f"https://www.youtube.com/watch?v={item['video_id']}"
+			for item in items
+			if isinstance(item, dict) and item.get("analyzed") is False and isinstance(item.get("video_id"), str)
+		]
 
 	async def _wait_analysis_for_urls(  # noqa: PLR0911
 		self,
@@ -1359,7 +1381,9 @@ class QuizSession:
 				normalizer.start_prefetch(self.q_tracks)
 
 			# 出題対象のサビ解析状況 (取得できなければ None。先読みの /chorus と競合させないよう先に取得する)
-			analysis_line, analysis_done = await self._analysis_progress_line()
+			urls = await self._resolved_youtube_urls()
+			status = await self._analysis_status(urls)
+			analysis_line, analysis_done = self._analysis_progress_line_from_status(status)
 			if analysis_done:
 				self.analysis_state = "complete"
 			elif analysis_line is not None:
@@ -1367,8 +1391,8 @@ class QuizSession:
 			else:
 				self.analysis_state = "fetching"
 
-			# サビ解析の先読み (準備完了待ちの進捗表示のため、バックエンドへ解析を依頼する)
-			YTMostReplayedAPI.start_analysis_prefetch(await self._resolved_youtube_urls())
+			# 未解析曲だけサビ解析を先読みする (準備完了待ちの進捗表示のため、バックエンドへ解析を依頼する)
+			YTMostReplayedAPI.start_analysis_prefetch(self._unanalyzed_urls(status))
 
 			logger.debug(f"クイズ開始: {self.guild_id}/{self.channel_id}")
 

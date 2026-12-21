@@ -2,14 +2,17 @@ import asyncio
 import logging
 import traceback
 from os import getenv
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from httpx2 import AsyncClient
 
 logger = logging.getLogger(__name__)
 
+# 先読みする /chorus (heatmap 取得) の曲数
+CHORUS_PREFETCH_LIMIT = 4
+
 # 先読みタスクの参照保持 (GC による中断を防ぐ)
-_prefetch_tasks: set[asyncio.Task[int | None]] = set()
+_prefetch_tasks: set[asyncio.Task[Any]] = set()
 
 
 class YTMostReplayedAPI:
@@ -40,9 +43,27 @@ class YTMostReplayedAPI:
 		return None
 
 	@classmethod
+	async def request_analysis(cls, youtube_url: str) -> None:
+		"""バックエンドへサビ解析を依頼する (結果は使わない)"""
+		try:
+			await cls.cl.get(
+				cls._API_URL + "structure",
+				params={"url": youtube_url},
+				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
+				timeout=3,
+			)
+		except Exception:
+			logger.debug("サビ解析の依頼に失敗", exc_info=True)
+
+	@classmethod
 	def start_analysis_prefetch(cls, urls: list[str]) -> None:
-		"""サビ解析をバックグラウンドで開始する (結果は使わない。バックエンドへの解析依頼が目的)"""
-		for url in dict.fromkeys(urls):
+		"""未解析曲のサビ解析を依頼し、先頭の数曲だけ /chorus で heatmap を温める"""
+		unique = list(dict.fromkeys(urls))
+		for url in unique:
+			task = asyncio.create_task(cls.request_analysis(url))
+			_prefetch_tasks.add(task)
+			task.add_done_callback(_prefetch_tasks.discard)
+		for url in unique[:CHORUS_PREFETCH_LIMIT]:
 			task = asyncio.create_task(cls.get_chorus_info(url))
 			_prefetch_tasks.add(task)
 			task.add_done_callback(_prefetch_tasks.discard)
