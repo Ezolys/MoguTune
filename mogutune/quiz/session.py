@@ -460,11 +460,12 @@ class QuizSession:
 
 	async def _ranking_lines(self) -> list[str]:
 		"""トップ3 (順位が3位以内の同点者を含む) のランキング表示行を生成する"""
-		if len(self.roster.players) == 0:
+		stats = leaderboard.build_quiz_stats(self.q_results, self.participant_questions)
+		if not stats:
 			return [t("msg.q.end.no_players")]
 
 		lines: list[str] = []
-		for entry in ranking.build_ranking(self.roster.players):
+		for entry in ranking.build_ranking([QuizPlayer(id=s.user_id, point=s.correct) for s in stats]):
 			if entry.rank > len(RANK_ICONS):
 				break
 			member: discord.Member | None = await self.guild.get_or_fetch(discord.Member, entry.player_id)
