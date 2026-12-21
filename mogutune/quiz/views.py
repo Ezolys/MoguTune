@@ -322,10 +322,14 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 		"""準備完了ボタンのラベルを生成する"""
 		return t("view.q.ready_button.label") + f" ({votes}/{players})"
 
-	def _after_analysis_label(self, *, waiting: bool) -> str:
+	def _after_analysis_label(self, *, waiting: bool, votes: int | None = None) -> str:
 		"""サビ解析終了後に開始ボタンのラベルを生成する"""
 		key = "view.q.ready_button.label.after_analysis_waiting" if waiting else "view.q.ready_button.label.after_analysis"
-		return t(key)
+		label = t(key)
+		if not waiting and self.session is not None and self.session.progression_mode is Mode.VOTE:
+			players = len(self.session.roster.players)
+			label += f" ({votes or 0}/{players})"
+		return label
 
 	# 準備完了ボタン
 	async def ready_button_callback(self, interaction: discord.Interaction) -> None:
@@ -391,7 +395,7 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 			pass
 
 	# サビ解析終了後に開始ボタン
-	async def after_analysis_button_callback(self, interaction: discord.Interaction) -> None:
+	async def after_analysis_button_callback(self, interaction: discord.Interaction) -> None:  # noqa: PLR0911
 		logger.debug("サビ解析終了後に開始ボタンクリック: %s", self.session_id)
 
 		# 二重押し対策 (edit 反映前に再入した場合は無視する)
@@ -426,6 +430,39 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 		if not self.session.roster.is_joined(interaction.user.id):
 			await interaction.response.send_message(
 				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.not_joined"))),
+				ephemeral=True,
+				delete_after=3,
+			)
+			return
+
+		# 投票モード: 参加者全員が投票できる (過半数で可決)
+		if self.session.progression_mode is Mode.VOTE:
+			vote_progression = self.session.vote_progression
+			if vote_progression is None:
+				await interaction.respond(
+					view=panel_view(
+						PanelTemplates.internal_error(
+							error_code=await DebugLogger.report_internal_error("after_analysis_button: vote_progression is None")
+						)
+					),
+					ephemeral=True,
+					delete_after=3,
+				)
+				return
+			vote_progression.vote(Action.START, interaction.user.id)
+			players = len(self.session.roster.players)
+			votes = vote_progression.votes(Action.START)
+			self.after_analysis_button.label = self._after_analysis_label(waiting=False, votes=votes)
+			if not vote_progression.should_advance(Action.START, players):
+				try:
+					await interaction.response.edit_message(view=self)
+				except discord.errors.NotFound:
+					pass
+				return
+		# 主催者モード: クイズのオーナーだけがこのボタンを押せるようにする
+		elif self.session.owner is not None and self.session.owner.id != interaction.user.id:
+			await interaction.respond(
+				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.do_not_have_permission"))),
 				ephemeral=True,
 				delete_after=3,
 			)

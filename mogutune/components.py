@@ -505,6 +505,13 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 			playlist_url=playlist_url,
 		)
 		_assert_limits(start_view, "start")
+		assert start_view.after_analysis_button.label == t("view.q.ready_button.label.after_analysis")  # noqa: S101
+		# 投票モードでは「サビ解析終了後に開始」ボタンに票数を表示する
+		vote_session = _Session()
+		vote_session.progression_mode = Mode.VOTE
+		with patch.object(quiz_session_manager, "get_session", return_value=vote_session):
+			vote_start_view = QuizReadyButtonView(1, [start_panel])
+		assert vote_start_view.after_analysis_button.label == t("view.q.ready_button.label.after_analysis") + " (0/2)"  # noqa: S101
 		start_payload = start_view.to_components()
 		info_children = start_payload[0]["components"]
 		assert info_children[0]["content"] == "## :information_source: Quiz"  # noqa: S101
