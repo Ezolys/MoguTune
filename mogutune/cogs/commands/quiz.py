@@ -11,6 +11,7 @@ from mogutune.components import PanelTemplates, panel_view
 from mogutune.debug_logger import DebugLogger
 from mogutune.localizations import Localization
 from mogutune.quiz import prepare_play, quiz_session_manager
+from mogutune.quiz.prepare import PLAYBACK_MODES
 from mogutune.quiz.start_modal import QuizStartModal
 from mogutune.storage import storage
 from mogutune.url_query_labels import get_url_autocomplete_choice
@@ -112,6 +113,7 @@ class QuizCommands(discord.Cog):
 		# 	autocomplete=get_presets,
 		# ),  # pyright: ignore[reportInvalidTypeForm]
 		q_count: discord.Option(int, min_value=1, max_value=50, required=False, default=10),  # pyright: ignore[reportInvalidTypeForm]
+		playback_mode: discord.Option(str, choices=list(PLAYBACK_MODES), required=False, default="intro"),  # pyright: ignore[reportInvalidTypeForm]
 	) -> None:
 		if ctx.guild is None:
 			logger.error("Guild is None")
@@ -136,11 +138,11 @@ class QuizCommands(discord.Cog):
 
 		# URLが指定されていない場合はモーダルを表示
 		if not query:
-			await ctx.response.send_modal(QuizStartModal(default_q_count=q_count))
+			await ctx.response.send_modal(QuizStartModal(default_q_count=q_count, default_playback_mode=playback_mode))
 			return
 
 		# クイズを開始
-		await prepare_play(ctx.interaction, ctx.user, ctx.guild, query, q_count)
+		await prepare_play(ctx.interaction, ctx.user, ctx.guild, query, q_count, playback_mode=playback_mode)
 
 	@commands.slash_command()
 	@discord.guild_only()

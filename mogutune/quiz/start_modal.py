@@ -7,7 +7,7 @@ from pycord.localizer import t
 
 from mogutune.components import PanelTemplates, panel_view
 from mogutune.debug_logger import DebugLogger
-from mogutune.quiz.prepare import prepare_play
+from mogutune.quiz.prepare import PLAYBACK_MODES, prepare_play
 
 Q_COUNT_MIN = 1
 Q_COUNT_MAX = 50
@@ -28,8 +28,16 @@ def _parse_q_count(raw: str | None) -> int | None:
 class QuizStartModal(discord.ui.DesignerModal):
 	"""URLと問題数を入力してクイズを開始するモーダル"""
 
-	def __init__(self, *, default_url: str = "", default_q_count: int = DEFAULT_Q_COUNT) -> None:
+	def __init__(
+		self,
+		*,
+		default_url: str = "",
+		default_q_count: int = DEFAULT_Q_COUNT,
+		default_playback_mode: str = "intro",
+	) -> None:
 		super().__init__(title=t("cmd.play.modal.title"))
+		if default_playback_mode not in PLAYBACK_MODES:
+			default_playback_mode = "intro"
 
 		self.url_input = discord.ui.InputText(
 			style=discord.InputTextStyle.short,
@@ -47,6 +55,19 @@ class QuizStartModal(discord.ui.DesignerModal):
 			required=True,
 		)
 		self.add_item(discord.ui.Label(t("cmd.play.modal.q_count_label"), self.q_count_input))
+
+		self.playback_mode = discord.ui.RadioGroup(
+			options=[
+				discord.RadioGroupOption(
+					label=t(f"cmd.play.modal.playback_mode.{mode}"),
+					value=mode,
+					default=mode == default_playback_mode,
+				)
+				for mode in PLAYBACK_MODES
+			],
+			required=True,
+		)
+		self.add_item(discord.ui.Label(t("cmd.play.modal.playback_mode_label"), self.playback_mode))
 
 	async def callback(self, interaction: discord.Interaction) -> None:
 		url = (self.url_input.value or "").strip()
@@ -75,4 +96,5 @@ class QuizStartModal(discord.ui.DesignerModal):
 			)
 			return
 
-		await prepare_play(interaction, interaction.user, interaction.guild, url, q_count)
+		playback_mode = self.playback_mode.value if self.playback_mode.value in PLAYBACK_MODES else "intro"
+		await prepare_play(interaction, interaction.user, interaction.guild, url, q_count, playback_mode=playback_mode)

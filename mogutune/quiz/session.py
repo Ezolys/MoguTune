@@ -3,6 +3,7 @@ import datetime
 import logging
 import posixpath
 import random
+import time
 import traceback
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -81,6 +82,13 @@ def ready_threshold_met(votes: int, players: int, threshold: str) -> bool:
 	if threshold == "all":
 		return votes >= players
 	return votes > players * 0.5
+
+
+def is_valid_chorus_position(position: int | None, length_ms: object) -> bool:
+	"""サビ再生位置が取得済みで曲長の範囲内かを返す"""
+	if position is None or isinstance(position, bool):
+		return False
+	return not (isinstance(length_ms, int) and length_ms > 0 and position >= length_ms)
 
 
 @dataclass
@@ -219,6 +227,12 @@ class QuizSession:
 	"""サビ解析の状態 (unknown / fetching / progress / complete / failed)"""
 	start_after_analysis: bool = False
 	"""準備完了後もサビ解析の完了を待ってから開始するかどうか"""
+	playback_mode: str = "intro"
+	"""出題時の再生モード ("intro" | "chorus")"""
+	chorus_positions: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
+	"""chorus モードで取得したサビ再生位置 (曲URI -> ミリ秒)"""
+	CHORUS_ANALYSIS_TIMEOUT_SECONDS: float = 300.0
+	"""chorus モードでサビ解析を待つ最大時間 (秒)"""
 	ready_votes: set[int] = field(default_factory=set)
 	"""準備完了を宣言したユーザーID"""
 	ready_threshold: str = "majority"
@@ -716,15 +730,8 @@ class QuizSession:
 			logger.debug("- 次へ進む要求済みのためリプレイをスキップ")
 			return
 
-		_position = 0
-		_uri = await self.resolve_youtube_track_uri(track)
-		if _uri is None:
-			_uri = track.uri
-		if _uri is not None and ("youtube.com" in _uri or "youtu.be" in _uri):
-			_position = await YTMostReplayedAPI.get_chorus_info(_uri)
-			logger.info(f"Play Position: {_position}")
-			if _position is None:
-				_position = 0
+		_position = await self.resolve_chorus_position(track)
+		logger.info("Play Position: %s", _position)
 		logger.debug(f"Resuming track (Timeout): {track.uri} at {_position}")
 		try:
 			await self.pl.play(track, start=_position, volume=await self.music_volume_for(track), paused=False)
@@ -775,6 +782,8 @@ class QuizSession:
 		self.analysis_state = "unknown"
 		self.ANALYSIS_DONE.clear()
 		self.start_after_analysis = False
+		self.playback_mode = "intro"
+		self.chorus_positions = {}
 
 	def cancel_next_fallback(self) -> None:
 		"""リプレイ終了後の自動進行タスクをキャンセルする"""
@@ -1003,21 +1012,54 @@ class QuizSession:
 		self._footer_tasks.add(task)
 		task.add_done_callback(self._footer_tasks.discard)
 
-	async def _resolved_youtube_urls(self) -> list[str]:
-		"""出題対象の YouTube URL を並列解決する (解析対象外の曲は除く)"""
-		tracks = [track for track in self.q_tracks or [] if track.uri is not None]
-		if not tracks:
+	async def _resolved_youtube_urls(self, tracks: list[SonoPlayable] | None = None) -> list[str]:
+		"""対象トラックの YouTube URL を並列解決する (解析対象外の曲は除く)"""
+		target_tracks = [track for track in (self.q_tracks if tracks is None else tracks) or [] if track.uri is not None]
+		if not target_tracks:
 			return []
-		resolved = await asyncio.gather(*(resolve_youtube_url(track) for track in tracks), return_exceptions=True)
+		resolved = await asyncio.gather(*(resolve_youtube_url(track) for track in target_tracks), return_exceptions=True)
 		return [url for url in resolved if isinstance(url, str) and ("youtube.com/watch" in url or "youtu.be/" in url)]
+
+	async def _get_chorus_position_or_none(self, track: SonoPlayable) -> int | None:
+		"""トラックのサビ再生位置を返す (取得不可・曲長超過は None)"""
+		url = await self.resolve_youtube_track_uri(track)
+		if url is None:
+			url = track.uri
+		if not isinstance(url, str) or ("youtube.com" not in url and "youtu.be" not in url):
+			return None
+		position = await YTMostReplayedAPI.get_chorus_info(url)
+		if not is_valid_chorus_position(position, getattr(track, "length", None)):
+			return None
+		return position
+
+	async def resolve_chorus_position(self, track: SonoPlayable) -> int:
+		"""リプレイ用のサビ再生位置を返す (取得できない場合は 0)"""
+		if track.uri is not None and track.uri in self.chorus_positions:
+			return self.chorus_positions[track.uri]
+		position = await self._get_chorus_position_or_none(track)
+		if position is None:
+			return 0
+		if track.uri is not None:
+			self.chorus_positions[track.uri] = position
+		return position
+
+	async def _fetch_chorus_positions(self, tracks: list[SonoPlayable]) -> dict[str, int]:
+		"""トラック一覧のサビ再生位置を並列取得する (曲URI -> ミリ秒)"""
+		results = await asyncio.gather(*(self._get_chorus_position_or_none(track) for track in tracks), return_exceptions=True)
+		positions: dict[str, int] = {}
+		for track, result in zip(tracks, results, strict=True):
+			if track.uri is not None and isinstance(result, int) and not isinstance(result, bool):
+				positions[track.uri] = result
+		return positions
 
 	def _analysis_in_progress(self) -> bool:
 		"""サビ解析が進行中かどうか (状況未取得も進行中として扱う)"""
 		return self.analysis_state in ("unknown", "fetching", "progress")
 
-	async def _analysis_progress_line(self) -> tuple[str | None, bool]:
-		"""出題対象のサビ解析状況を (進捗行, 完了フラグ) で返す (取得できなければ None, False)"""
-		urls = await self._resolved_youtube_urls()
+	async def _analysis_progress_line(self, urls: list[str] | None = None) -> tuple[str | None, bool]:
+		"""サビ解析状況を (進捗行, 完了フラグ) で返す (取得できなければ None, False)"""
+		if urls is None:
+			urls = await self._resolved_youtube_urls()
 		if not urls:
 			return None, False
 		status = await YTMostReplayedAPI.get_analysis_status(urls, timeout_seconds=self.ANALYSIS_STATUS_TIMEOUT_SECONDS)
@@ -1030,6 +1072,103 @@ class QuizSession:
 		if analyzed >= total:
 			return t("msg.q.init.analysis_complete", analyzed, total), True
 		return t("msg.q.init.analysis_progress", analyzed, total), False
+
+	async def _wait_analysis_for_urls(  # noqa: PLR0911
+		self,
+		urls: list[str],
+		state: dict[str, str | bool | int],
+		edit: Callable[[], Awaitable[None]],
+	) -> None:
+		"""指定 URL のサビ解析完了を待つ (タイムアウト・失敗・終了時は打ち切る)"""
+		if not urls or not self.playing:
+			return
+		state["analysis"] = ""
+		state["analysis_done"] = False
+		state["analysis_failures"] = 0
+		self.analysis_state = "fetching"
+		try:
+			await edit()
+		except discord.errors.NotFound:
+			return
+		deadline = time.monotonic() + self.CHORUS_ANALYSIS_TIMEOUT_SECONDS
+		while self.playing:
+			try:
+				line, done = await self._analysis_progress_line(urls)
+			except Exception:
+				logger.debug("サビ解析の進捗取得に失敗しました", exc_info=True)
+				line, done = None, False
+			if line is not None:
+				self.analysis_state = "complete" if done else "progress"
+				state["analysis"] = line
+				state["analysis_done"] = done
+				state["analysis_failures"] = 0
+				try:
+					await edit()
+				except discord.errors.NotFound:
+					return
+				if done:
+					return
+			else:
+				state["analysis_failures"] = int(state["analysis_failures"]) + 1
+				if int(state["analysis_failures"]) >= self.ANALYSIS_STATUS_FAILED_THRESHOLD:
+					self.analysis_state = "failed"
+					try:
+						await edit()
+					except discord.errors.NotFound:
+						return
+					return
+			if time.monotonic() >= deadline:
+				logger.warning("サビ解析待ちがタイムアウトしました")
+				self.analysis_state = "failed"
+				state["analysis"] = ""
+				state["analysis_failures"] = self.ANALYSIS_STATUS_FAILED_THRESHOLD
+				try:
+					await edit()
+				except discord.errors.NotFound:
+					pass
+				return
+			await asyncio.sleep(self.ANALYSIS_POLL_INTERVAL_SECONDS)
+
+	async def _select_chorus_tracks(
+		self,
+		q_count: int,
+		state: dict[str, str | bool | int],
+		edit: Callable[[], Awaitable[None]],
+	) -> list[SonoPlayable]:
+		"""Chorus モードで出題可能な曲 (サビ位置取得済み) を q_count 曲選ぶ"""
+		selected: list[SonoPlayable] = []
+		batch = list(self.q_tracks or [])
+		used_uris = {track.uri for track in batch}
+		remaining = [track for track in self.q_original_tracks or [] if track.uri not in used_uris]
+		first_batch = True
+		while batch and self.playing:
+			if not first_batch:
+				urls = await self._resolved_youtube_urls(batch)
+				YTMostReplayedAPI.start_analysis_prefetch(urls)
+				await self._wait_analysis_for_urls(urls, state, edit)
+				if not self.playing:
+					break
+			positions = await self._fetch_chorus_positions(batch)
+			for track in batch:
+				if track.uri is None or track.uri not in positions:
+					continue
+				selected.append(track)
+				self.chorus_positions[track.uri] = positions[track.uri]
+				if len(selected) >= q_count:
+					break
+			first_batch = False
+			if len(selected) >= q_count or not remaining:
+				break
+			need = q_count - len(selected)
+			if need >= len(remaining):
+				batch = remaining
+				remaining = []
+			else:
+				core_batch = trackpool.sample_questions(to_core_tracks(remaining), need, self.rng)
+				batch = to_sono_tracks(core_batch, remaining)
+				batch_uris = {track.uri for track in batch}
+				remaining = [track for track in remaining if track.uri not in batch_uris]
+		return selected
 
 	async def _poll_analysis_progress(self, state: dict[str, str | bool | int], edit: Callable[[], Awaitable[None]]) -> None:
 		"""サビ解析の進捗を開始メッセージへ表示する (解析完了 or クイズ終了まで)"""
@@ -1096,13 +1235,22 @@ class QuizSession:
 		# サビ解析の完了待ちで停止している場合も解除する
 		self.ANALYSIS_DONE.set()
 
-	async def play(self, tracks: TrackCollection, q_count: int, owner_id: int, query: str) -> bool | str:  # noqa: C901, PLR0911, PLR0912, PLR0915
+	async def play(  # noqa: C901, PLR0911, PLR0912, PLR0915
+		self,
+		tracks: TrackCollection,
+		q_count: int,
+		owner_id: int,
+		query: str,
+		playback_mode: str = "intro",
+	) -> bool | str:
 		"""クイズを開始する"""
 		from mogutune.quiz.views import QuizAnswerButtonView, QuizEndView, QuizReadyButtonView  # noqa: PLC0415
 
 		try:
 			self.playing = True
 			self.reset()
+			self.playback_mode = playback_mode if playback_mode == "chorus" else "intro"
+			self.start_after_analysis = self.playback_mode == "chorus"
 			self.started_at = datetime.datetime.now(tz=datetime.UTC)
 			self.quiz_id = telemetry.new_quiz_id()
 
@@ -1192,14 +1340,15 @@ class QuizSession:
 			self.q_tracks = to_sono_tracks(core_questions, self.q_original_tracks)
 			self.q_tracks_count = q_count
 
-			# 出題対象の楽曲名の手動上書きを取得しておく (失敗時は通常の曲名で表示)
-			try:
-				await prefetch_title_overrides(self.q_tracks)
-			except Exception:
-				logger.debug("楽曲名の上書き取得に失敗", exc_info=True)
+			if self.playback_mode != "chorus":
+				# 出題対象の楽曲名の手動上書きを取得しておく (失敗時は通常の曲名で表示)
+				try:
+					await prefetch_title_overrides(self.q_tracks)
+				except Exception:
+					logger.debug("楽曲名の上書き取得に失敗", exc_info=True)
 
-			# ラウドネス解析の非同期先読み (問題1再生中に 2 問目以降の解析を完了させる)
-			normalizer.start_prefetch(self.q_tracks)
+				# ラウドネス解析の非同期先読み (問題1再生中に 2 問目以降の解析を完了させる)
+				normalizer.start_prefetch(self.q_tracks)
 
 			# 出題対象のサビ解析状況 (取得できなければ None。先読みの /chorus と競合させないよう先に取得する)
 			analysis_line, analysis_done = await self._analysis_progress_line()
@@ -1242,7 +1391,9 @@ class QuizSession:
 			info_heading_len = len(f"## ▶️ {t('msg.q.init.title')}")
 			analysis_title = t("msg.q.init.analysis_title")
 			analysis_heading_len = max(len(f"## {icon} {analysis_title}") for icon in ("✅", "⏳", "⚠️"))
-			analysis_note = "\n\n" + t("msg.q.init.analysis_note")
+			analysis_note_key = "msg.q.init.analysis_note.chorus" if self.playback_mode == "chorus" else "msg.q.init.analysis_note"
+			analysis_note = "\n\n" + t(analysis_note_key)
+			playback_mode_line = "\n" + t("msg.q.init.playback_mode.chorus") if self.playback_mode == "chorus" else ""
 			analysis_desc_max = max(
 				len(t("msg.q.init.analysis_complete", 9999, 9999)),
 				len(t("msg.q.init.analysis_progress", 9999, 9999)) + len(analysis_note),
@@ -1254,6 +1405,7 @@ class QuizSession:
 				info_heading_len
 				+ len(playlist_line)
 				+ len(t("msg.q.init.description_body", q_count, ""))
+				+ len(playback_mode_line)
 				+ len(ready_hint)
 				+ lufs_reserve
 				+ analysis_heading_len
@@ -1276,7 +1428,7 @@ class QuizSession:
 			edit_lock = asyncio.Lock()
 
 			def _render_panels() -> list[Panel]:
-				desc = t("msg.q.init.description_body", q_count, str(ui_state["players"])) + ready_hint
+				desc = t("msg.q.init.description_body", q_count, str(ui_state["players"])) + playback_mode_line + ready_hint
 				if ui_state["lufs"]:
 					desc += "\n\n" + str(ui_state["lufs"])
 				info_panel = PanelTemplates.info(
@@ -1293,13 +1445,13 @@ class QuizSession:
 					analysis_icon = "✅"
 				elif analysis:
 					analysis_icon = "⏳"
-					analysis += "\n\n" + t("msg.q.init.analysis_note")
+					analysis += "\n\n" + t(analysis_note_key)
 				elif int(ui_state["analysis_failures"]) >= self.ANALYSIS_STATUS_FAILED_THRESHOLD:
 					analysis_icon = "⚠️"
-					analysis = t("msg.q.init.analysis_unavailable") + "\n\n" + t("msg.q.init.analysis_note")
+					analysis = t("msg.q.init.analysis_unavailable") + "\n\n" + t(analysis_note_key)
 				else:
 					analysis_icon = "⏳"
-					analysis = t("msg.q.init.analysis_fetching") + "\n\n" + t("msg.q.init.analysis_note")
+					analysis = t("msg.q.init.analysis_fetching") + "\n\n" + t(analysis_note_key)
 				analysis_panel = PanelTemplates.info(
 					title=t("msg.q.init.analysis_title"),
 					description=analysis,
@@ -1368,7 +1520,16 @@ class QuizSession:
 
 			# サビ解析終了後に開始が選ばれている場合は、解析が終わるまで開始を待つ
 			if self.start_after_analysis and self._analysis_in_progress():
-				await self.ANALYSIS_DONE.wait()
+				if self.playback_mode == "chorus":
+					try:
+						await asyncio.wait_for(self.ANALYSIS_DONE.wait(), timeout=self.CHORUS_ANALYSIS_TIMEOUT_SECONDS)
+					except TimeoutError:
+						logger.warning("サビ解析待ちがタイムアウトしました")
+						self.analysis_state = "failed"
+				else:
+					await self.ANALYSIS_DONE.wait()
+			if self.playback_mode == "chorus" and not poll_task.done():
+				poll_task.cancel()
 			if not self.playing:
 				try:
 					await start_msg.delete()
@@ -1383,6 +1544,39 @@ class QuizSession:
 				await _edit(show_controls=False)
 			except discord.errors.NotFound:
 				pass
+
+			if self.playback_mode == "chorus":
+				selected_tracks = await self._select_chorus_tracks(q_count, ui_state, _edit)
+				if not self.playing:
+					try:
+						await start_msg.delete()
+					except discord.errors.NotFound:
+						pass
+					except discord.errors.HTTPException:
+						logger.exception("準備完了メッセージの削除に失敗しました")
+					return False
+				if len(selected_tracks) < q_count:
+					try:
+						await start_msg.delete()
+					except discord.errors.NotFound:
+						pass
+					except discord.errors.HTTPException:
+						logger.exception("準備完了メッセージの削除に失敗しました")
+					await self._send_to_vc(
+						view=panel_view(
+							PanelTemplates.error(description=t("msg.q.init.not_enough_chorus_songs", len(selected_tracks), q_count))
+						)
+					)
+					self.playing = False
+					self.reset()
+					return False
+				self.q_tracks = selected_tracks
+				self.q_tracks_count = len(selected_tracks)
+				try:
+					await prefetch_title_overrides(self.q_tracks)
+				except Exception:
+					logger.debug("楽曲名の上書き取得に失敗", exc_info=True)
+				normalizer.start_prefetch(self.q_tracks)
 
 			# 全曲のラウドネス解析完了を待つ (間に合わなかった曲は原音で再生され、後からバックグラウンドで補正される)
 			await self._wait_lufs_analysis(ui_state, _edit)
@@ -1460,7 +1654,10 @@ class QuizSession:
 
 				# 再生 (SonoLink の play() は現在の paused 状態を引き継ぐため明示的に解除する)
 				logger.debug("再生状態 - paused: %s, position: %s, volume: %s", self.pl.paused, self.pl.position, self.PL_VOLUME)
-				await self.pl.play(q, volume=await self.music_volume_for(q), paused=False)
+				start_position = self.chorus_positions.get(q.uri, 0) if self.playback_mode == "chorus" and q.uri is not None else 0
+				if start_position:
+					logger.debug("サビ位置から再生: %s (%d ms)", q.uri, start_position)
+				await self.pl.play(q, start=start_position, volume=await self.music_volume_for(q), paused=False)
 				await self.NEXT.wait()  # 待機
 				if not self.is_skipping_current_q_by_exception:
 					await self.pl.pause()  # 念の為一時停止
@@ -1537,6 +1734,7 @@ class QuizSession:
 					feedback_tracks=feedback_tracks,
 					guild_id=self.guild_id,
 					channel_id=self.channel_id,
+					playback_mode=self.playback_mode,
 				)  # 再度プレイ + ページ送り + フィードバック
 				await self._send_to_vc(view=view)
 			except Exception:
@@ -1879,4 +2077,11 @@ if __name__ == "__main__":
 	# all: 全員
 	assert ready_threshold_met(2, 3, "all") is False  # noqa: S101
 	assert ready_threshold_met(3, 3, "all") is True  # noqa: S101
+	# サビ再生位置の検証 (None・曲長超過は無効、先頭 0ms は有効)
+	assert is_valid_chorus_position(None, 180000) is False  # noqa: S101
+	assert is_valid_chorus_position(0, 180000) is True  # noqa: S101
+	assert is_valid_chorus_position(179999, 180000) is True  # noqa: S101
+	assert is_valid_chorus_position(180000, 180000) is False  # noqa: S101
+	assert is_valid_chorus_position(5000, None) is True  # noqa: S101
+	assert is_valid_chorus_position(True, 180000) is False  # noqa: S101
 	print("ready_threshold_met self-check passed")  # noqa: T201

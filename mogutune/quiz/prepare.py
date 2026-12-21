@@ -23,6 +23,9 @@ from mogutune.track_adapter import TrackCollection, unpack_search
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 
+PLAYBACK_MODES = ("intro", "chorus")
+"""出題時の再生モード (intro: 曲の先頭から / chorus: サビから)"""
+
 
 async def _leave_vc(guild: discord.Guild) -> bool:
 	"""VCに残留接続があれば切断する (失敗時はログのみ残す)。切断したら True を返す"""
@@ -43,10 +46,13 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 	guild: discord.Guild,
 	query: str = "",
 	q_count: int = 10,
+	playback_mode: str = "intro",
 ) -> None:
 	"""クイズを開始する"""
 	session = None
 	try:
+		if playback_mode not in PLAYBACK_MODES:
+			playback_mode = "intro"
 		# プレイリストのURLとプリセットどちらも指定されていない場合はエラーメッセージを返す
 		if query == "":
 			await inter.respond(view=panel_view(PanelTemplates.error(description=t("cmd.play.no_query"))), ephemeral=True)
@@ -270,7 +276,7 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 			),
 		)
 		# クイズ開始
-		play_result = await session.play(tracks, q_count, user.id, query)
+		play_result = await session.play(tracks, q_count, user.id, query, playback_mode=playback_mode)
 
 		# 内部エラー
 		if isinstance(play_result, str):

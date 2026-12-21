@@ -11,7 +11,6 @@ from mogutune_core import Action, Mode
 from pycord.localizer import t
 from sonolink.models import Playable as SonoPlayable
 
-from mogutune.chorus import YTMostReplayedAPI
 from mogutune.components import Panel, PanelTemplates, link_button, panel_container, panel_view
 from mogutune.debug_logger import DebugLogger
 from mogutune.quiz.feedback import (
@@ -130,13 +129,21 @@ async def _replay_from_view(view: QuizReplayButtonView | QuizEndView, interactio
 		return
 
 	# クイズを開始する
-	await prepare_play(interaction, interaction.user, interaction.guild, view.query, q_count=view.q_count)
+	await prepare_play(
+		interaction,
+		interaction.user,
+		interaction.guild,
+		view.query,
+		q_count=view.q_count,
+		playback_mode=view.playback_mode,
+	)
 
 
 class QuizReplayButtonView(discord.ui.DesignerView):
-	def __init__(self, query: str, q_count: int) -> None:
+	def __init__(self, query: str, q_count: int, playback_mode: str = "intro") -> None:
 		self.query = query
 		self.q_count = q_count
+		self.playback_mode = playback_mode
 
 		self.replay_button = discord.ui.Button(style=discord.ButtonStyle.primary, label=t("view.q.replay_button.label"), emoji="🔁")
 		self.replay_button.callback = self.replay_button_callback
@@ -159,9 +166,11 @@ class QuizEndView(discord.ui.DesignerView):
 		feedback_tracks: list[FeedbackTrack] | None = None,
 		guild_id: int | None = None,
 		channel_id: int | None = None,
+		playback_mode: str = "intro",
 	) -> None:
 		self.query = query
 		self.q_count = q_count
+		self.playback_mode = playback_mode
 		self.panels = panels
 		self.page = 0
 		self.feedback_notice = feedback_notice
@@ -264,7 +273,11 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 		if self.session is None:
 			logger.error("%s.session is None", self.__class__.__name__)
 		players = len(self.session.roster.players) if self.session is not None else 0
-		waiting = self.session.start_after_analysis if self.session is not None else False
+		waiting = (
+			self.session.start_after_analysis and getattr(self.session, "playback_mode", "intro") != "chorus"
+			if self.session is not None
+			else False
+		)
 
 		# 準備完了ボタン (ラベルに準備完了人数を表示)
 		self.ready_button = discord.ui.Button(
@@ -598,14 +611,7 @@ class QuizAnswerSelectView(discord.ui.DesignerView):
 
 	async def _prepare_replay(self, track: SonoPlayable) -> tuple[int, int]:
 		"""正解後リプレイの再生位置 (ミリ秒) と音量を取得する"""
-		_uri = await self.session.resolve_youtube_track_uri(track)
-		if _uri is None:
-			_uri = track.uri
-		position = 0
-		if _uri is not None and ("youtube.com" in _uri or "youtu.be" in _uri):
-			_chorus = await YTMostReplayedAPI.get_chorus_info(_uri)
-			if _chorus is not None:
-				position = _chorus
+		position = await self.session.resolve_chorus_position(track)
 		volume = await self.session.music_volume_for(track)
 		return position, volume
 
@@ -977,15 +983,8 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 				return
 			logger.debug("- スキップ後再生開始")
 			try:
-				_position = 0
-				_uri = await self.session.resolve_youtube_track_uri(self.session.pl.current)
-				if _uri is None:
-					_uri = self.session.pl.current.uri
-				if _uri is not None and ("youtube.com" in _uri or "youtu.be" in _uri):
-					_position = await YTMostReplayedAPI.get_chorus_info(_uri)
-					logger.info("Play Position: %s", _position)
-					if _position is None:
-						_position = 0
+				_position = await self.session.resolve_chorus_position(pl_current)
+				logger.info("Play Position: %s", _position)
 				logger.debug("Resuming track (Skip): %s at %s", pl_current.uri, _position)
 				await self.session.pl.play(
 					pl_current, start=_position, volume=await self.session.music_volume_for(pl_current), paused=False
