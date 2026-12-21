@@ -20,7 +20,7 @@ from mogutune.quiz.feedback import (
 	QuizFeedbackQuestionSelectView,
 )
 from mogutune.quiz.manager import quiz_session_manager
-from mogutune.quiz.session import QuizSession, ready_threshold_met
+from mogutune.quiz.session import QuizSession, after_analysis_wins, ready_threshold_met
 from mogutune.sfx import SFX
 
 logger = logging.getLogger(__name__)
@@ -331,6 +331,23 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 			label += f" ({votes or 0}/{players})"
 		return label
 
+	def _resolve_start_vote(self) -> bool:
+		"""VOTE モードの 2 択投票を締め切る条件を満たしたら勝者を反映して True を返す"""
+		if self.session is None:
+			return False
+		players = len(self.session.roster.players)
+		ready_votes = len(self.session.ready_votes)
+		after_analysis_votes = len(self.session.after_analysis_votes)
+		if not ready_threshold_met(ready_votes + after_analysis_votes, players, self.session.ready_threshold):
+			return False
+		if after_analysis_wins(ready_votes, after_analysis_votes):
+			self.session.start_after_analysis = True
+			self.after_analysis_button.label = self._after_analysis_label(waiting=True)
+			self.after_analysis_button.style = discord.ButtonStyle.secondary
+		self.ready_button.disabled = True
+		self.after_analysis_button.disabled = True
+		return True
+
 	# 準備完了ボタン
 	async def ready_button_callback(self, interaction: discord.Interaction) -> None:
 		logger.debug("準備完了ボタンクリック: %s", self.session_id)
@@ -372,30 +389,32 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 			)
 			return
 
-		# 準備完了を宣言 (set なので重複は無視される)
+		# 投票モードでは 2 択投票の「準備完了」票として扱う (押し直しで切り替え可)
+		if self.session.progression_mode is Mode.VOTE:
+			self.session.after_analysis_votes.discard(interaction.user.id)
 		self.session.ready_votes.add(interaction.user.id)
 		players = len(self.session.roster.players)
-		votes = len(self.session.ready_votes)
-		self.ready_button.label = self._label(votes, players)
+		self.ready_button.label = self._label(len(self.session.ready_votes), players)
 
-		# 準備完了条件を満たした場合は開始する
-		if ready_threshold_met(votes, players, self.session.ready_threshold):
-			self.ready_button.disabled = True
-			self.after_analysis_button.disabled = True
-			try:
-				await interaction.response.edit_message(view=self)
-			except discord.errors.NotFound:
-				pass
-			self.session.READY.set()
-			return
+		# 条件を満たした場合は開始する
+		if self.session.progression_mode is Mode.VOTE:
+			self.after_analysis_button.label = self._after_analysis_label(waiting=False, votes=len(self.session.after_analysis_votes))
+			closed = self._resolve_start_vote()
+		else:
+			closed = ready_threshold_met(len(self.session.ready_votes), players, self.session.ready_threshold)
+			if closed:
+				self.ready_button.disabled = True
+				self.after_analysis_button.disabled = True
 
 		try:
 			await interaction.response.edit_message(view=self)
 		except discord.errors.NotFound:
 			pass
+		if closed:
+			self.session.READY.set()
 
 	# サビ解析終了後に開始ボタン
-	async def after_analysis_button_callback(self, interaction: discord.Interaction) -> None:  # noqa: PLR0911
+	async def after_analysis_button_callback(self, interaction: discord.Interaction) -> None:
 		logger.debug("サビ解析終了後に開始ボタンクリック: %s", self.session_id)
 
 		# 二重押し対策 (edit 反映前に再入した場合は無視する)
@@ -435,32 +454,24 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 			)
 			return
 
-		# 投票モード: 参加者全員が投票できる (過半数で可決)
+		# 投票モードでは 2 択投票の「サビ解析終了後に開始」票として扱う (押し直しで切り替え可)
 		if self.session.progression_mode is Mode.VOTE:
-			vote_progression = self.session.vote_progression
-			if vote_progression is None:
-				await interaction.respond(
-					view=panel_view(
-						PanelTemplates.internal_error(
-							error_code=await DebugLogger.report_internal_error("after_analysis_button: vote_progression is None")
-						)
-					),
-					ephemeral=True,
-					delete_after=3,
-				)
-				return
-			vote_progression.vote(Action.START, interaction.user.id)
+			self.session.ready_votes.discard(interaction.user.id)
+			self.session.after_analysis_votes.add(interaction.user.id)
 			players = len(self.session.roster.players)
-			votes = vote_progression.votes(Action.START)
-			self.after_analysis_button.label = self._after_analysis_label(waiting=False, votes=votes)
-			if not vote_progression.should_advance(Action.START, players):
-				try:
-					await interaction.response.edit_message(view=self)
-				except discord.errors.NotFound:
-					pass
-				return
+			self.ready_button.label = self._label(len(self.session.ready_votes), players)
+			self.after_analysis_button.label = self._after_analysis_label(waiting=False, votes=len(self.session.after_analysis_votes))
+			closed = self._resolve_start_vote()
+			try:
+				await interaction.response.edit_message(view=self)
+			except discord.errors.NotFound:
+				pass
+			if closed:
+				self.session.READY.set()
+			return
+
 		# 主催者モード: クイズのオーナーだけがこのボタンを押せるようにする
-		elif self.session.owner is not None and self.session.owner.id != interaction.user.id:
+		if self.session.owner is not None and self.session.owner.id != interaction.user.id:
 			await interaction.respond(
 				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.do_not_have_permission"))),
 				ephemeral=True,

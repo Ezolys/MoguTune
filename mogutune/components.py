@@ -512,6 +512,20 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		with patch.object(quiz_session_manager, "get_session", return_value=vote_session):
 			vote_start_view = QuizReadyButtonView(1, [start_panel])
 		assert vote_start_view.after_analysis_button.label == t("view.q.ready_button.label.after_analysis") + " (0/2)"  # noqa: S101
+		# 2 択投票: 同数は準備完了、サビ解析待ちが多ければ待機状態になる
+		vote_session.ready_votes = {1}
+		vote_session.after_analysis_votes = {2}
+		assert vote_start_view._resolve_start_vote() is True  # noqa: S101, SLF001
+		assert vote_session.start_after_analysis is False  # noqa: S101
+		vote_session2 = _Session()
+		vote_session2.progression_mode = Mode.VOTE
+		vote_session2.ready_votes = set()
+		vote_session2.after_analysis_votes = {1, 2}
+		with patch.object(quiz_session_manager, "get_session", return_value=vote_session2):
+			vote_start_view2 = QuizReadyButtonView(1, [start_panel])
+		assert vote_start_view2._resolve_start_vote() is True  # noqa: S101, SLF001
+		assert vote_session2.start_after_analysis is True  # noqa: S101
+		assert vote_start_view2.after_analysis_button.label == t("view.q.ready_button.label.after_analysis_waiting")  # noqa: S101
 		start_payload = start_view.to_components()
 		info_children = start_payload[0]["components"]
 		assert info_children[0]["content"] == "## :information_source: Quiz"  # noqa: S101

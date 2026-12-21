@@ -84,6 +84,11 @@ def ready_threshold_met(votes: int, players: int, threshold: str) -> bool:
 	return votes > players * 0.5
 
 
+def after_analysis_wins(ready_votes: int, after_analysis_votes: int) -> bool:
+	"""2 択投票で「サビ解析終了後に開始」が勝つかを返す (同数は準備完了優先)"""
+	return after_analysis_votes > ready_votes
+
+
 def is_valid_chorus_position(position: int | None, length_ms: object) -> bool:
 	"""サビ再生位置が取得済みで曲長の範囲内かを返す"""
 	if position is None or isinstance(position, bool):
@@ -235,6 +240,8 @@ class QuizSession:
 	"""chorus モードでサビ解析を待つ最大時間 (秒)"""
 	ready_votes: set[int] = field(default_factory=set)
 	"""準備完了を宣言したユーザーID"""
+	after_analysis_votes: set[int] = field(default_factory=set)
+	"""サビ解析終了後に開始へ投票したユーザーID (VOTE モードの開始 2 択投票)"""
 	ready_threshold: str = "majority"
 	"""準備完了条件 ("all" | "majority")。play() 開始時に設定からスナップショットする"""
 	progression_mode: Mode = Mode.VOTE
@@ -772,6 +779,7 @@ class QuizSession:
 		self.sfx_track_playing = None
 		self.answer_pause_position = 0
 		self.ready_votes.clear()
+		self.after_analysis_votes.clear()
 		self.vote_progression = None
 		self.q_results = {}
 		self.participant_questions = {}
@@ -2084,4 +2092,9 @@ if __name__ == "__main__":
 	assert is_valid_chorus_position(180000, 180000) is False  # noqa: S101
 	assert is_valid_chorus_position(5000, None) is True  # noqa: S101
 	assert is_valid_chorus_position(True, 180000) is False  # noqa: S101
+	# 2 択投票の勝者判定 (サビ解析待ちが多ければ True、同数は準備完了)
+	assert after_analysis_wins(0, 0) is False  # noqa: S101
+	assert after_analysis_wins(2, 2) is False  # noqa: S101
+	assert after_analysis_wins(2, 1) is False  # noqa: S101
+	assert after_analysis_wins(1, 2) is True  # noqa: S101
 	print("ready_threshold_met self-check passed")  # noqa: T201

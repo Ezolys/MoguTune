@@ -47,6 +47,7 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
 		# 準備完了票と進行投票を取り消す
 		# ponytail: しきい値の再評価は次の投票クリック時のみ行う (退出のたびに再評価しない)
 		session.ready_votes.discard(member.id)
+		session.after_analysis_votes.discard(member.id)
 		if session.vote_progression is not None:
 			session.vote_progression.unvote_on_leave(member.id)
 
