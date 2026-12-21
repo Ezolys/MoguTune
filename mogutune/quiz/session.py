@@ -230,6 +230,8 @@ class QuizSession:
 	"""結果表示のリンクボタン用URL解決のタイムアウト (秒)"""
 	ANALYSIS_STATUS_FAILED_THRESHOLD: int = 2
 	"""サビ解析状況の取得失敗を「取得できませんでした」と確定するまでの連続失敗回数"""
+	LUFS_PROGRESS_EDIT_INTERVAL_SECONDS: float = 1.5
+	"""ラウドネス解析進捗のメッセージ編集間隔 (秒)"""
 	analysis_state: str = "unknown"
 	"""サビ解析の状態 (unknown / fetching / progress / complete / failed)"""
 	start_after_analysis: bool = False
@@ -413,8 +415,15 @@ class QuizSession:
 		if not (normalizer.ENABLED and normalizer.API_URL) or not self.q_tracks:
 			return
 
+		last_edit = 0.0
+
 		async def _progress(done: int, total: int) -> None:
+			nonlocal last_edit
 			state["lufs"] = f"⏳ {t('msg.q.init.lufs_progress', done, total)}"
+			now = time.monotonic()
+			if done < total and now - last_edit < self.LUFS_PROGRESS_EDIT_INTERVAL_SECONDS:
+				return
+			last_edit = now
 			try:
 				await edit()
 			except discord.errors.NotFound:
@@ -1120,18 +1129,22 @@ class QuizSession:
 		edit: Callable[[], Awaitable[None]],
 		*,
 		deadline: float,
+		update_ui: bool = True,
 	) -> None:
 		"""指定 URL のサビ解析完了を待つ (期限切れ・失敗・終了時は打ち切る)"""
 		if not urls or not self.playing or time.monotonic() >= deadline:
 			return
-		state["analysis"] = ""
-		state["analysis_done"] = False
-		state["analysis_failures"] = 0
+		if update_ui:
+			state["analysis"] = ""
+			state["analysis_done"] = False
+			state["analysis_failures"] = 0
 		self.analysis_state = "fetching"
-		try:
-			await edit()
-		except discord.errors.NotFound:
-			return
+		if update_ui:
+			try:
+				await edit()
+			except discord.errors.NotFound:
+				return
+		failures = 0
 		while self.playing:
 			try:
 				line, done = await self._analysis_progress_line(urls)
@@ -1140,33 +1153,38 @@ class QuizSession:
 				line, done = None, False
 			if line is not None:
 				self.analysis_state = "complete" if done else "progress"
-				state["analysis"] = line
-				state["analysis_done"] = done
-				state["analysis_failures"] = 0
-				try:
-					await edit()
-				except discord.errors.NotFound:
-					return
-				if done:
-					return
-			else:
-				state["analysis_failures"] = int(state["analysis_failures"]) + 1
-				if int(state["analysis_failures"]) >= self.ANALYSIS_STATUS_FAILED_THRESHOLD:
-					self.analysis_state = "failed"
+				failures = 0
+				if update_ui:
+					state["analysis"] = line
+					state["analysis_done"] = done
+					state["analysis_failures"] = 0
 					try:
 						await edit()
 					except discord.errors.NotFound:
 						return
+				if done:
+					return
+			else:
+				failures += 1
+				if failures >= self.ANALYSIS_STATUS_FAILED_THRESHOLD:
+					self.analysis_state = "failed"
+					if update_ui:
+						state["analysis_failures"] = failures
+						try:
+							await edit()
+						except discord.errors.NotFound:
+							return
 					return
 			if time.monotonic() >= deadline:
 				logger.warning("サビ解析待ちがタイムアウトしました")
 				self.analysis_state = "failed"
-				state["analysis"] = ""
-				state["analysis_failures"] = self.ANALYSIS_STATUS_FAILED_THRESHOLD
-				try:
-					await edit()
-				except discord.errors.NotFound:
-					pass
+				if update_ui:
+					state["analysis"] = ""
+					state["analysis_failures"] = self.ANALYSIS_STATUS_FAILED_THRESHOLD
+					try:
+						await edit()
+					except discord.errors.NotFound:
+						pass
 				return
 			await asyncio.sleep(self.ANALYSIS_POLL_INTERVAL_SECONDS)
 
@@ -1188,7 +1206,7 @@ class QuizSession:
 			if not first_batch:
 				urls = await self._resolved_youtube_urls(batch)
 				YTMostReplayedAPI.start_analysis_prefetch(urls)
-				await self._wait_analysis_for_urls(urls, state, edit, deadline=deadline)
+				await self._wait_analysis_for_urls(urls, state, edit, deadline=deadline, update_ui=False)
 				if not self.playing:
 					break
 			positions = await self._fetch_chorus_positions(batch)
@@ -1393,7 +1411,7 @@ class QuizSession:
 				# ラウドネス解析の非同期先読み (問題1再生中に 2 問目以降の解析を完了させる)
 				normalizer.start_prefetch(self.q_tracks)
 
-			# 出題対象のサビ解析状況 (取得できなければ None。先読みの /chorus と競合させないよう先に取得する)
+			# 出題対象のサビ解析状況 (取得できなければ None)
 			urls = await self._resolved_youtube_urls()
 			self.analysis_urls = urls
 			status = await self._analysis_status(urls)

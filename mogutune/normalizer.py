@@ -31,7 +31,10 @@ MAX_BOOST_DB = _fenv("NORMALIZE_MAX_BOOST_DB", 14)
 MAX_CUT_DB = _fenv("NORMALIZE_MAX_CUT_DB", 10)
 LIMITER_MAX_AMPLITUDE = _fenv("NORMALIZE_LIMITER_MAX_AMPLITUDE", 0.95)
 TIMEOUT_S = _fenv("NORMALIZE_TIMEOUT_S", 2.0)
+API_TIMEOUT_S = _fenv("NORMALIZE_API_TIMEOUT_S", 10.0)
 PREFETCH_TIMEOUT_S = _fenv("NORMALIZE_PREFETCH_TIMEOUT_S", 60.0)
+API_MAX_CONCURRENCY = 8
+API_RETRY_DELAY_S = 0.5
 # クイズ開始前の解析進捗表示 (無効化する場合はコード内で False に変更する)
 PROGRESS = True
 API_URL = getenv("BACKEND_API_URL", "").rstrip("/")
@@ -51,6 +54,7 @@ _neg_lru: dict[str, float] = {}
 _NEG_TTL_S = 30.0
 
 _cl = httpx.AsyncClient()
+_api_semaphore = asyncio.Semaphore(API_MAX_CONCURRENCY)
 
 
 def gain_to_volume(base: int, lufs: float) -> int:
@@ -90,17 +94,23 @@ async def _storage_save(uri: str, lufs: float) -> None:
 
 async def _api_lufs(uri: str) -> float | None:
 	"""外部解析 API から LUFS を取得する (失敗・未設定は None)"""
-	try:
-		res = await _cl.get(f"{API_URL}/lufs", params={"url": uri}, headers={"Secret": API_SECRET}, timeout=TIMEOUT_S)
+	for attempt in range(2):
+		try:
+			async with _api_semaphore:
+				res = await _cl.get(f"{API_URL}/lufs", params={"url": uri}, headers={"Secret": API_SECRET}, timeout=API_TIMEOUT_S)
+			data = res.json().get("data") if res.status_code == _HTTP_OK else None
+		except Exception:
+			logger.debug("LUFS 解析 API のリクエストに失敗しました: %s", uri)
+			if attempt == 0:
+				await asyncio.sleep(API_RETRY_DELAY_S)
+			continue
 		if res.status_code != _HTTP_OK:
 			logger.debug("LUFS 解析 API が失敗: %s (status=%s)", uri, res.status_code)
 			return None
-		data = res.json().get("data")
 		if isinstance(data, dict) and isinstance(data.get("lufs"), (int, float)):
 			return float(data["lufs"])
 		logger.debug("LUFS 解析 API のレスポンスに lufs がありません: %s", uri)
-	except Exception:
-		logger.debug("LUFS 解析 API のリクエストに失敗しました: %s", uri)
+		return None
 	return None
 
 

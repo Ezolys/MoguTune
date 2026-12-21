@@ -7,9 +7,6 @@ from httpx2 import AsyncClient
 
 logger = logging.getLogger(__name__)
 
-# 先読みする /chorus (heatmap 取得) の曲数
-CHORUS_PREFETCH_LIMIT = 4
-
 # 先読みタスクの参照保持 (GC による中断を防ぐ)
 _prefetch_tasks: set[asyncio.Task[Any]] = set()
 
@@ -62,14 +59,9 @@ class YTMostReplayedAPI:
 
 	@classmethod
 	def start_analysis_prefetch(cls, urls: list[str]) -> None:
-		"""未解析曲のサビ解析を依頼し、先頭の数曲だけ /chorus で heatmap を温める"""
-		unique = list(dict.fromkeys(urls))
-		for url in unique:
+		"""未解析曲のサビ解析を依頼する"""
+		for url in dict.fromkeys(urls):
 			task = asyncio.create_task(cls.request_analysis(url))
-			_prefetch_tasks.add(task)
-			task.add_done_callback(_prefetch_tasks.discard)
-		for url in unique[:CHORUS_PREFETCH_LIMIT]:
-			task = asyncio.create_task(cls.get_chorus_info(url))
 			_prefetch_tasks.add(task)
 			task.add_done_callback(_prefetch_tasks.discard)
 
