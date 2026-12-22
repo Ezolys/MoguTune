@@ -1408,8 +1408,8 @@ class QuizSession:
 				except Exception:
 					logger.debug("楽曲名の上書き取得に失敗", exc_info=True)
 
-				# ラウドネス解析の非同期先読み (問題1再生中に 2 問目以降の解析を完了させる)
-				normalizer.start_prefetch(self.q_tracks)
+			# ラウドネス解析の非同期先読み (サビモードでは構成解析待ちの間に完了させる)
+			normalizer.start_prefetch(self.q_tracks)
 
 			# 出題対象のサビ解析状況 (取得できなければ None)
 			urls = await self._resolved_youtube_urls()
