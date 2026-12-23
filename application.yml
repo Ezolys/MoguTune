@@ -75,7 +75,7 @@ lavalink:
       repository: "https://jitpack.io"
 
     # ラウドネスノーマライゼーション (K-weighting 動的補正 + ピークリミッター)
-    - dependency: "com.github.Ezolys:L3N-Plugin:1f155a2fa5b67d909e763c24a77e72c7c2425b10"
+    - dependency: "com.github.Ezolys:L3N-Plugin:4496987ab7eec02536f22327eeeaf8fb3f1d8bc1"
       repository: "https://jitpack.io"
 
     #- dependency: "com.github.topi314.lavasearch:lavasearch-plugin:1.0.0"
