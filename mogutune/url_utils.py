@@ -67,7 +67,7 @@ def is_allowed_lufs_url(url: str | None) -> bool:
 	if host is None:
 		return False
 	if _is_youtube_host(host):
-		return True
+		return youtube_video_id_from_url(url) is not None
 	return host == _SOUNDCLOUD_HOST or host.endswith(f".{_SOUNDCLOUD_HOST}")
 
 
@@ -83,6 +83,7 @@ if __name__ == "__main__":
 	assert is_youtube_url("javascript:alert(1)") is False  # noqa: S101
 	assert is_allowed_lufs_url("https://soundcloud.com/artist/track") is True  # noqa: S101
 	assert is_allowed_lufs_url("https://www.youtube.com/watch?v=abc123") is True  # noqa: S101
+	assert is_allowed_lufs_url("https://www.youtube.com/playlist?list=PL123") is False  # noqa: S101
 	assert is_allowed_lufs_url("https://soundcloud.com.evil.example/track") is False  # noqa: S101
 	assert is_allowed_lufs_url("http://soundcloud.com/artist/track") is False  # noqa: S101
 	print("url_utils self-check passed")  # noqa: T201
