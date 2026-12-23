@@ -483,62 +483,47 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 	class _Session:
 		def __init__(self) -> None:
 			self.roster = _Roster()
+			self.participants: set[int] = set()
+			self.recruiting = True
 			self.start_after_analysis = False
-			self.ready_threshold = "majority"
+			self.playback_mode = "intro"
 			self.progression_mode = Mode.HOST
 			self.vote_progression = None
 			self.current_q_number = 1
 			self.q_tracks_count = 2
 			self.owner = None
-			self.START_VOTE_CHANGED = SimpleNamespace(set=lambda: None)
 
 	with patch.object(quiz_session_manager, "get_session", return_value=_Session()):
-		# 開始メッセージ (情報・解析状況の2パネル + 準備完了ボタン)
+		# 開始メッセージ (情報・解析状況の2パネル + 参加ボタン + 主催者用開始ボタン)
 		playlist_url = "https://www.youtube.com/playlist?list=PL123"
 		playlist_artwork = "https://example.com/playlist.jpg"
 		start_panel = components.PanelTemplates.info(title="Quiz", description="Players")
 		start_panel.thumbnail_url = playlist_artwork
 		start_panel.thumbnail_text = "- Playlist: **My Playlist**"
 		start_panel.thumbnail_text_first = True
-		start_view = QuizReadyButtonView(
-			1,
-			[start_panel],
-			playlist_url=playlist_url,
-		)
+		start_session = _Session()
+		with patch.object(quiz_session_manager, "get_session", return_value=start_session):
+			start_view = QuizReadyButtonView(
+				1,
+				[start_panel],
+				playlist_url=playlist_url,
+			)
 		_assert_limits(start_view, "start")
-		assert start_view.after_analysis_button.label == t("view.q.ready_button.label.after_analysis") + " (0/2)"  # noqa: S101
-		# セッションが消えている場合でも開始ビュー構築で落ちない (票数は 0 人表示)
+		assert start_view.join_button.label == t("view.q.join_button.label") + " (0/2)"  # noqa: S101
+		assert start_view.start_button.label == t("view.q.start_button.label.start")  # noqa: S101
+		assert start_view.start_after_analysis_button.label == t("view.q.start_button.label.after_analysis")  # noqa: S101
+		# 参加者数は update_panels で更新される
+		start_session.participants.add(1)
+		start_view.update_panels([start_panel])
+		assert start_view.join_button.label == t("view.q.join_button.label") + " (1/2)"  # noqa: S101
+		# セッションが消えている場合でも開始ビュー構築で落ちない (参加者数は 0 人表示)
 		with patch.object(quiz_session_manager, "get_session", return_value=None):
 			none_session_view = QuizReadyButtonView(1, [start_panel])
-		assert none_session_view.after_analysis_button.label == t("view.q.ready_button.label.after_analysis") + " (0/0)"  # noqa: S101
-		# 2 択投票では「サビ解析終了後に開始」ボタンにも票数を表示する
-		vote_session = _Session()
-		vote_session.progression_mode = Mode.VOTE
-		with patch.object(quiz_session_manager, "get_session", return_value=vote_session):
-			vote_start_view = QuizReadyButtonView(1, [start_panel])
-		assert vote_start_view.after_analysis_button.label == t("view.q.ready_button.label.after_analysis") + " (0/2)"  # noqa: S101
-		# 2 択投票: 同数は準備完了、サビ解析待ちが多ければ待機状態になる
-		vote_session.ready_votes = {1}
-		vote_session.after_analysis_votes = {2}
-		assert vote_start_view._resolve_start_vote() is True  # noqa: S101, SLF001
-		assert vote_session.start_after_analysis is False  # noqa: S101
-		assert vote_start_view.ready_button.disabled is False  # noqa: S101
-		assert vote_start_view.after_analysis_button.disabled is False  # noqa: S101
-		vote_session2 = _Session()
-		vote_session2.progression_mode = Mode.VOTE
-		vote_session2.ready_votes = set()
-		vote_session2.after_analysis_votes = {1, 2}
-		with patch.object(quiz_session_manager, "get_session", return_value=vote_session2):
-			vote_start_view2 = QuizReadyButtonView(1, [start_panel])
-		assert vote_start_view2._resolve_start_vote() is True  # noqa: S101, SLF001
-		assert vote_session2.start_after_analysis is True  # noqa: S101
-		assert vote_start_view2.after_analysis_button.label == t("view.q.ready_button.label.after_analysis_waiting")  # noqa: S101
-		# 開始待ち中に準備完了へ押し直すと待機を解除できる
-		vote_session2.ready_votes = {1, 2}
-		vote_session2.after_analysis_votes = set()
-		assert vote_start_view2._resolve_start_vote() is True  # noqa: S101, SLF001
-		assert vote_session2.start_after_analysis is False  # noqa: S101
+		assert none_session_view.join_button.label == t("view.q.join_button.label") + " (0/0)"  # noqa: S101
 		start_payload = start_view.to_components()
+		assert len(start_payload) == 3  # noqa: S101, PLR2004
+		assert start_payload[1]["components"][0]["content"].startswith(f"## ✋ {t('view.q.participating_card.title')}")  # noqa: S101
+		assert start_payload[2]["components"][0]["content"].startswith(f"## 🎛️ {t('view.q.host_card.title')}")  # noqa: S101
 		info_children = start_payload[0]["components"]
 		assert info_children[0]["content"] == "## :information_source: Quiz"  # noqa: S101
 		assert info_children[1]["type"] == int(discord.ComponentType.section)  # noqa: S101
@@ -554,6 +539,7 @@ async def _integration_self_check() -> None:  # noqa: PLR0915
 		start_panel_updated.thumbnail_url = playlist_artwork
 		start_panel_updated.thumbnail_text = "- Playlist: **My Playlist**"
 		start_panel_updated.thumbnail_text_first = True
+		start_session.recruiting = False
 		start_view.update_panels(
 			[start_panel_updated],
 			show_controls=False,

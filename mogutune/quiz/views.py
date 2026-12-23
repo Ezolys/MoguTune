@@ -20,7 +20,7 @@ from mogutune.quiz.feedback import (
 	QuizFeedbackQuestionSelectView,
 )
 from mogutune.quiz.manager import quiz_session_manager
-from mogutune.quiz.session import QuizSession, after_analysis_wins, ready_threshold_met
+from mogutune.quiz.session import QuizSession
 from mogutune.sfx import SFX
 
 logger = logging.getLogger(__name__)
@@ -261,7 +261,7 @@ class QuizEndView(discord.ui.DesignerView):
 
 
 class QuizReadyButtonView(discord.ui.DesignerView):
-	"""準備完了ボタン (クイズ開始条件の投票)"""
+	"""クイズ開始メッセージのビュー (参加ボタンと主催者用の開始ボタン)"""
 
 	def __init__(self, session_id: int, panels: list[Panel], *, playlist_url: str | None = None) -> None:
 		self.session_id = session_id
@@ -272,23 +272,28 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 		# セッションが存在するかチェック
 		if self.session is None:
 			logger.error("%s.session is None", self.__class__.__name__)
-		players = len(self.session.roster.players) if self.session is not None else 0
 
-		# 準備完了ボタン (ラベルに準備完了人数を表示)
-		self.ready_button = discord.ui.Button(
+		# 参加ボタン (ラベルに参加者数/VC参加者数を表示)
+		self.join_button = discord.ui.Button(
 			style=discord.ButtonStyle.green,
-			label=self._label(0, players),
+			label=self._join_label(),
 			emoji="✋",
 		)
-		self.ready_button.callback = self.ready_button_callback
+		self.join_button.callback = self.join_button_callback
 
-		# サビ解析終了後に開始ボタン (押すと解析完了まで開始を待つ)
-		self.after_analysis_button = discord.ui.Button(
+		# 主催者用の開始ボタン (押した人だけに表示はできないため、押下時に主催者か検証する)
+		self.start_button = discord.ui.Button(
 			style=discord.ButtonStyle.primary,
-			label=self._after_analysis_label(waiting=False),
+			label=t("view.q.start_button.label.start"),
+			emoji="▶️",
+		)
+		self.start_button.callback = self.start_button_callback
+		self.start_after_analysis_button = discord.ui.Button(
+			style=discord.ButtonStyle.primary,
+			label=t("view.q.start_button.label.after_analysis"),
 			emoji="⏳",
 		)
-		self.after_analysis_button.callback = self.after_analysis_button_callback
+		self.start_after_analysis_button.callback = self.start_after_analysis_button_callback
 
 		self.playlist_button = link_button(t("msg.q.init.playlist_button"), playlist_url, emoji="🔗") if playlist_url else None
 
@@ -303,70 +308,133 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 			if index == 0 and self.playlist_button is not None:
 				controls.append(discord.ui.ActionRow(self.playlist_button))
 			self.add_item(panel_container(panel, controls=controls))
-		if self.show_controls:
-			self.add_item(discord.ui.ActionRow(self.ready_button, self.after_analysis_button))
+		recruiting = self.session is not None and self.session.recruiting
+		if recruiting:
+			status = t("msg.q.recruiting.status") + "\n" + t("msg.q.recruiting.hint")
+			participating_panel = PanelTemplates.info(
+				title=t("view.q.participating_card.title"),
+				description=status,
+				icon="✋",
+				colour=discord.Colour.green(),
+			)
+			controls = [discord.ui.ActionRow(self.join_button)] if self.show_controls else []
+			self.add_item(panel_container(participating_panel, controls=controls))
+			if self.show_controls:
+				host_panel = PanelTemplates.info(
+					title=t("view.q.host_card.title"),
+					description=t("view.q.host_card.description"),
+					icon="🎛️",
+					colour=discord.Colour.blurple(),
+				)
+				self.add_item(
+					panel_container(host_panel, controls=[discord.ui.ActionRow(self.start_button, self.start_after_analysis_button)])
+				)
 
 	def update_panels(self, panels: list[Panel], *, show_controls: bool | None = None) -> None:
 		"""表示内容を更新する (ボタンの状態は保持する)"""
 		self.panels = panels
 		if show_controls is not None:
 			self.show_controls = show_controls
+		self.join_button.label = self._join_label()
 		self._render()
 
-	def _label(self, votes: int, players: int) -> str:
-		"""準備完了ボタンのラベルを生成する"""
-		return t("view.q.ready_button.label") + f" ({votes}/{players})"
+	def _join_label(self) -> str:
+		"""参加ボタンのラベルを生成する"""
+		players = len(self.session.roster.players) if self.session is not None else 0
+		joined = len(self.session.participants) if self.session is not None else 0
+		return t("view.q.join_button.label") + f" ({joined}/{players})"
 
-	def _after_analysis_label(self, *, waiting: bool, votes: int | None = None) -> str:
-		"""サビ解析終了後に開始ボタンのラベルを生成する"""
-		key = "view.q.ready_button.label.after_analysis_waiting" if waiting else "view.q.ready_button.label.after_analysis"
-		label = t(key)
-		if not waiting:
-			players = len(self.session.roster.players) if self.session is not None else 0
-			label += f" ({votes or 0}/{players})"
-		return label
+	async def _respond_user_none(self, interaction: discord.Interaction) -> None:
+		await interaction.respond(
+			view=panel_view(
+				PanelTemplates.internal_error(
+					error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
+				)
+			),
+			ephemeral=True,
+			delete_after=3,
+		)
 
-	def _resolve_start_vote(self) -> bool:
-		"""2 択投票を締め切る条件を満たしたら勝者を反映して True を返す"""
+	async def _get_session_or_respond(self, interaction: discord.Interaction) -> QuizSession | None:
+		self.session = quiz_session_manager.get_session(self.session_id)
 		if self.session is None:
-			return False
-		players = len(self.session.roster.players)
-		ready_votes = len(self.session.ready_votes)
-		after_analysis_votes = len(self.session.after_analysis_votes)
-		if not ready_threshold_met(ready_votes + after_analysis_votes, players, self.session.ready_threshold):
-			return False
-		after_wins = after_analysis_wins(ready_votes, after_analysis_votes)
-		if getattr(self.session, "playback_mode", "intro") != "chorus":
-			self.session.start_after_analysis = after_wins
-		if after_wins:
-			self.after_analysis_button.label = self._after_analysis_label(waiting=True)
-			self.after_analysis_button.style = discord.ButtonStyle.secondary
+			await interaction.response.send_message(
+				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.session_not_found"))),
+				ephemeral=True,
+				delete_after=3,
+			)
+		return self.session
+
+	# 参加ボタン
+	async def join_button_callback(self, interaction: discord.Interaction) -> None:
+		logger.debug("参加ボタンクリック: %s", self.session_id)
+
+		if interaction.user is None:
+			await self._respond_user_none(interaction)
+			return
+
+		session = await self._get_session_or_respond(interaction)
+		if session is None:
+			return
+
+		# 受付終了後は参加できない
+		if not session.recruiting:
+			await interaction.response.send_message(
+				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.session_not_found"))),
+				ephemeral=True,
+				delete_after=3,
+			)
+			return
+
+		# 主催者は自動参加のため参加取消できない
+		if session.roster.owner_id == interaction.user.id:
+			await interaction.response.send_message(
+				view=panel_view(PanelTemplates.warning(description=t("view.q.join_button.host_auto_joined"))),
+				ephemeral=True,
+				delete_after=3,
+			)
+			return
+
+		# クイズに参加していないユーザーがクリックした場合はエラーメッセージを返す
+		if not session.roster.is_joined(interaction.user.id):
+			await interaction.response.send_message(
+				view=panel_view(PanelTemplates.error(description=t("view.q.join_button.not_joined"))),
+				ephemeral=True,
+				delete_after=3,
+			)
+			return
+
+		# 押し直しで参加/参加取消を切り替える
+		if interaction.user.id in session.participants:
+			session.participants.discard(interaction.user.id)
 		else:
-			self.after_analysis_button.style = discord.ButtonStyle.primary
-		self.session.START_VOTE_CHANGED.set()
-		return True
+			session.participants.add(interaction.user.id)
+		self.join_button.label = self._join_label()
 
-	# 準備完了ボタン
-	async def ready_button_callback(self, interaction: discord.Interaction) -> None:
-		logger.debug("準備完了ボタンクリック: %s", self.session_id)
+		try:
+			await interaction.response.edit_message(view=self)
+		except discord.errors.NotFound:
+			pass
 
+	async def _start_quiz(self, interaction: discord.Interaction, *, after_analysis: bool) -> None:
 		if interaction.user is None:
-			await interaction.respond(
-				view=panel_view(
-					PanelTemplates.internal_error(
-						error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
-					)
-				),
+			await self._respond_user_none(interaction)
+			return
+
+		session = await self._get_session_or_respond(interaction)
+		if session is None:
+			return
+
+		# 主催者以外は開始できない
+		if session.roster.owner_id != interaction.user.id:
+			await interaction.response.send_message(
+				view=panel_view(PanelTemplates.error(description=t("view.q.start_button.do_not_have_permission"))),
 				ephemeral=True,
 				delete_after=3,
 			)
 			return
 
-		# セッションを取得し直す
-		self.session = quiz_session_manager.get_session(self.session_id)
-
-		# セッションが存在するかチェック
-		if self.session is None:
+		if not session.recruiting:
 			await interaction.response.send_message(
 				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.session_not_found"))),
 				ephemeral=True,
@@ -374,82 +442,34 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 			)
 			return
 
-		# クイズに参加していないユーザーがクリックした場合はエラーメッセージを返す
-		if not self.session.roster.is_joined(interaction.user.id):
+		if not session.participants:
 			await interaction.response.send_message(
-				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.not_joined"))),
+				view=panel_view(PanelTemplates.error(description=t("view.q.start_button.no_participants"))),
 				ephemeral=True,
 				delete_after=3,
 			)
 			return
 
-		# 2 択投票の「準備完了」票として扱う (押し直しで切り替え可)
-		self.session.after_analysis_votes.discard(interaction.user.id)
-		self.session.ready_votes.add(interaction.user.id)
-		players = len(self.session.roster.players)
-		self.ready_button.label = self._label(len(self.session.ready_votes), players)
-		self.after_analysis_button.label = self._after_analysis_label(waiting=False, votes=len(self.session.after_analysis_votes))
-
-		# 条件を満たした場合は開始する
-		closed = self._resolve_start_vote()
-
+		session.start_after_analysis = after_analysis or session.playback_mode == "chorus"
+		session.recruiting = False
+		self.join_button.disabled = True
+		self.start_button.disabled = True
+		self.start_after_analysis_button.disabled = True
 		try:
 			await interaction.response.edit_message(view=self)
 		except discord.errors.NotFound:
 			pass
-		if closed:
-			self.session.READY.set()
+		session.READY.set()
 
-	# サビ解析終了後に開始ボタン
-	async def after_analysis_button_callback(self, interaction: discord.Interaction) -> None:
-		logger.debug("サビ解析終了後に開始ボタンクリック: %s", self.session_id)
+	# 開始ボタン
+	async def start_button_callback(self, interaction: discord.Interaction) -> None:
+		logger.debug("開始ボタンクリック: %s", self.session_id)
+		await self._start_quiz(interaction, after_analysis=False)
 
-		if interaction.user is None:
-			await interaction.respond(
-				view=panel_view(
-					PanelTemplates.internal_error(
-						error_code=(await DebugLogger.report_internal_error(f"{self.__class__.__name__}.interaction.user is None"))
-					)
-				),
-				ephemeral=True,
-				delete_after=3,
-			)
-			return
-
-		# セッションを取得し直す
-		self.session = quiz_session_manager.get_session(self.session_id)
-
-		# セッションが存在するかチェック
-		if self.session is None:
-			await interaction.response.send_message(
-				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.session_not_found"))),
-				ephemeral=True,
-				delete_after=3,
-			)
-			return
-
-		# クイズに参加していないユーザーがクリックした場合はエラーメッセージを返す
-		if not self.session.roster.is_joined(interaction.user.id):
-			await interaction.response.send_message(
-				view=panel_view(PanelTemplates.error(description=t("view.q.ready_button.not_joined"))),
-				ephemeral=True,
-				delete_after=3,
-			)
-			return
-
-		# 2 択投票の「サビ解析終了後に開始」票として扱う (押し直しで切り替え可)
-		self.session.ready_votes.discard(interaction.user.id)
-		self.session.after_analysis_votes.add(interaction.user.id)
-		players = len(self.session.roster.players)
-		self.ready_button.label = self._label(len(self.session.ready_votes), players)
-		self.after_analysis_button.label = self._after_analysis_label(waiting=False, votes=len(self.session.after_analysis_votes))
-		closed = self._resolve_start_vote()
-		try:
-			await interaction.response.edit_message(view=self)
-		except discord.errors.NotFound:
-			pass
-		if closed:
-			self.session.READY.set()
+	# サビ解析完了後に開始ボタン
+	async def start_after_analysis_button_callback(self, interaction: discord.Interaction) -> None:
+		logger.debug("サビ解析完了後に開始ボタンクリック: %s", self.session_id)
+		await self._start_quiz(interaction, after_analysis=True)
 
 
 class QuizNextQButtonView(discord.ui.DesignerView):

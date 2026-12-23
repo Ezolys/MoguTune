@@ -69,7 +69,6 @@ class SettingsCommands(discord.Cog):
 		ctx: discord.ApplicationContext,
 		artist_in_answers: discord.Option(bool, required=False),  # pyright: ignore[reportInvalidTypeForm]
 		progression_mode: discord.Option(str, choices=["host", "vote"], required=False),  # pyright: ignore[reportInvalidTypeForm]
-		ready_threshold: discord.Option(str, choices=["all", "majority"], required=False),  # pyright: ignore[reportInvalidTypeForm]
 	) -> None:
 		"""設定を変更する"""
 		# ギルド設定のみを対象とする (guild_only により実行時は必ず int)
@@ -92,8 +91,6 @@ class SettingsCommands(discord.Cog):
 			kwargs["artist_in_answers"] = artist_in_answers
 		if progression_mode is not None:
 			kwargs["progression_mode"] = progression_mode
-		if ready_threshold is not None:
-			kwargs["ready_threshold"] = ready_threshold
 		if not kwargs:
 			await ctx.respond(
 				view=panel_view(PanelTemplates.warning(description=t("cmd.settings.set.no_options"))),

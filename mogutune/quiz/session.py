@@ -75,18 +75,12 @@ _SFX_RESOLVE_CACHE_MAX = 64
 _sfx_resolve_cache: dict[str, SonoPlayable] = {}
 
 
-def ready_threshold_met(votes: int, players: int, threshold: str) -> bool:
-	"""準備完了条件を満たしたかを返す (過半数は厳密に votes > players * 0.5)"""
-	if players <= 0:
-		return False
-	if threshold == "all":
-		return votes >= players
-	return votes > players * 0.5
-
-
-def after_analysis_wins(ready_votes: int, after_analysis_votes: int) -> bool:
-	"""2 択投票で「サビ解析終了後に開始」が勝つかを返す (同数は準備完了優先)"""
-	return after_analysis_votes > ready_votes
+def filter_roster_participants(roster: Roster, participants: set[int]) -> list[int]:
+	"""roster から participants に含まれないプレイヤーを削除し、削除したIDを返す"""
+	removed = [player.id for player in roster.players if player.id not in participants]
+	for user_id in removed:
+		roster.remove_player(user_id)
+	return removed
 
 
 def is_valid_chorus_position(position: int | None, length_ms: object) -> bool:
@@ -215,11 +209,11 @@ class QuizSession:
 	"""サビ解析状況フッターの後追い更新タスクの参照保持 (GC による中断を防ぐ)"""
 	_sfx_tasks: set[asyncio.Task] = field(default_factory=set, repr=False, compare=False)
 	"""背後で再生する SFX の参照保持"""
+	_refresh_start_view: Callable[[], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
+	"""受付中のVC参加・退出で開始メッセージを再描画するコールバック"""
 
 	READY: asyncio.Event = field(default_factory=asyncio.Event)
-	"""準備完了待ちイベント"""
-	START_VOTE_CHANGED: asyncio.Event = field(default_factory=asyncio.Event)
-	"""開始待ち中に 2 択投票が変わったことを通知するイベント"""
+	"""クイズ開始イベント (主催者が開始ボタンを押すとセットされる)"""
 	READY_TIMEOUT_SECONDS: int = 90
 	"""準備完了待ちのタイムアウト (秒)"""
 	ANALYSIS_POLL_INTERVAL_SECONDS: float = 5.0
@@ -246,12 +240,10 @@ class QuizSession:
 	"""開始時に解決したサビ解析状況の対象 URL (待機中の再解決による母数変動を防ぐ)"""
 	CHORUS_ANALYSIS_TIMEOUT_SECONDS: float = 300.0
 	"""chorus モードでサビ解析を待つ最大時間 (秒)"""
-	ready_votes: set[int] = field(default_factory=set)
-	"""準備完了を宣言したユーザーID"""
-	after_analysis_votes: set[int] = field(default_factory=set)
-	"""サビ解析終了後に開始へ投票したユーザーID (VOTE モードの開始 2 択投票)"""
-	ready_threshold: str = "majority"
-	"""準備完了条件 ("all" | "majority")。play() 開始時に設定からスナップショットする"""
+	participants: set[int] = field(default_factory=set)
+	"""参加ボタンを押してクイズへの参加を表明したユーザーID"""
+	recruiting: bool = False
+	"""参加者受付中かどうか (受付中はVCへの途中参加も許可する)"""
 	progression_mode: Mode = Mode.VOTE
 	"""進行モード。play() 開始時に設定からスナップショットする"""
 	vote_progression: VoteProgression | None = None
@@ -286,28 +278,24 @@ class QuizSession:
 		logger.debug(f"プレイヤー削除: {user_id}")
 		return self.roster.remove_player(user_id)
 
-	async def add_queue(self, user_id: int) -> None:
-		"""参加待ちのプレイヤーを追加"""
-		if user_id in self.roster.queue:
+	async def refresh_start_view(self) -> None:
+		"""受付中なら開始メッセージのプレイヤー一覧とボタン表示を更新する"""
+		callback = self._refresh_start_view
+		if callback is None or not (self.playing and self.recruiting):
 			return
-		logger.debug(f"参加待ちプレイヤー追加: {user_id}")
-		self.roster.add_queue(user_id)
+		try:
+			await callback()
+		except discord.errors.NotFound:
+			pass
+		except Exception:
+			logger.debug("開始メッセージの更新に失敗しました", exc_info=True)
 
-	async def remove_queue(self, user_id: int) -> None:
-		"""参加待ちのプレイヤーを削除"""
-		if user_id not in self.roster.queue:
-			return
-		logger.debug(f"参加待ちプレイヤー削除: {user_id}")
-		self.roster.remove_queue(user_id)
-
-	async def join_queued_players(self) -> None:
-		"""参加待ちのプレイヤー全員を参加させる"""
-		logger.debug("参加待ちプレイヤー参加")
-		queued = list(self.roster.queue)
-		self.roster.join_queued_players()
-		# roster へ直接参加するため、リーダーボード集計用の参加者もここで登録する
-		for user_id in queued:
-			self.participant_questions.setdefault(user_id, 0)
+	def finalize_participants(self) -> int:
+		"""参加者を確定し、参加表明していないプレイヤーを roster から除外する"""
+		removed = filter_roster_participants(self.roster, self.participants)
+		for user_id in removed:
+			self.participant_questions.pop(user_id, None)
+		return len(self.roster.players)
 
 	def _start_question_record(self, track: SonoPlayable) -> None:
 		"""現在の問題の記録を開始する"""
@@ -345,17 +333,6 @@ class QuizSession:
 	def is_player_joined(self, user_id: int) -> bool:
 		"""プレイヤーが参加しているかどうかを返す"""
 		return self.roster.is_joined(user_id)
-
-	async def join_player(self, user_id: int) -> None:
-		"""プレイヤーを参加させる
-
-		既にクイズが開始されている場合は順番待ちに追加する
-		"""
-		if not self.roster.is_joined(user_id):
-			if self.playing:
-				await self.add_queue(user_id)
-			else:
-				await self.add_player(user_id)
 
 	async def get_player(self, user_id: int) -> QuizPlayer | None:
 		"""プレイヤーを取得"""
@@ -819,9 +796,9 @@ class QuizSession:
 		self.restore_track_after_sfx = True
 		self.sfx_track_playing = None
 		self.answer_pause_position = 0
-		self.ready_votes.clear()
-		self.after_analysis_votes.clear()
-		self.START_VOTE_CHANGED.clear()
+		self.participants.clear()
+		self.recruiting = False
+		self._refresh_start_view = None
 		self.vote_progression = None
 		self.q_results = {}
 		self.participant_questions = {}
@@ -1341,6 +1318,9 @@ class QuizSession:
 		try:
 			self.playing = True
 			self.reset()
+			self.recruiting = True
+			# 主催者は自動で参加する
+			self.participants.add(owner_id)
 			self.playback_mode = playback_mode if playback_mode == "chorus" else "intro"
 			self.start_after_analysis = self.playback_mode == "chorus"
 			self.started_at = datetime.datetime.now(tz=datetime.UTC)
@@ -1371,7 +1351,6 @@ class QuizSession:
 
 			# 設定を読み込み、クイズ中の設定はスナップショットする (途中変更は次回以降のクイズに反映)
 			settings = await guild_settings_manager.get(self.guild_id)
-			self.ready_threshold = settings.ready_threshold
 			self.progression_mode = Mode(settings.progression_mode)
 			self.vote_progression = VoteProgression(threshold_ratio=0.5) if self.progression_mode is Mode.VOTE else None
 
@@ -1481,8 +1460,13 @@ class QuizSession:
 			playlist_line = f"- {playlist_title}"
 			playlist_url = query if query.startswith(("http://", "https://")) else None
 
-			# プレイヤー一覧の表示上限 (開始・解析パネルの合計が V2 の文字数上限に収まるようにする)
-			ready_hint = "\n\n" + t("msg.q.ready.hint", t(f"cmd.settings.ready_threshold.{self.ready_threshold}"))
+			# プレイヤー一覧の表示上限 (開始・解析パネル・参加カードの合計が V2 の文字数上限に収まるようにする)
+			card_text_len = (
+				len(t("msg.q.recruiting.status") + "\n" + t("msg.q.recruiting.hint"))
+				+ len(t("view.q.participating_card.title"))
+				+ len(t("view.q.host_card.title"))
+				+ len(t("view.q.host_card.description"))
+			)
 			info_heading_len = len(f"## ▶️ {t('msg.q.init.title')}")
 			analysis_title = t("msg.q.init.analysis_title")
 			analysis_heading_len = max(len(f"## {icon} {analysis_title}") for icon in ("✅", "⏳", "⚠️"))
@@ -1501,7 +1485,7 @@ class QuizSession:
 				+ len(playlist_line)
 				+ len(t("msg.q.init.description_body", q_count, ""))
 				+ len(playback_mode_line)
-				+ len(ready_hint)
+				+ card_text_len
 				+ lufs_reserve
 				+ analysis_heading_len
 				+ 2
@@ -1523,7 +1507,7 @@ class QuizSession:
 			edit_lock = asyncio.Lock()
 
 			def _render_panels() -> list[Panel]:
-				desc = t("msg.q.init.description_body", q_count, str(ui_state["players"])) + playback_mode_line + ready_hint
+				desc = t("msg.q.init.description_body", q_count, str(ui_state["players"])) + playback_mode_line
 				if ui_state["lufs"]:
 					desc += "\n\n" + str(ui_state["lufs"])
 				info_panel = PanelTemplates.info(
@@ -1562,12 +1546,18 @@ class QuizSession:
 					start_view.update_panels(_render_panels(), show_controls=show_controls)
 					await start_msg.edit(view=start_view)
 
-			# クイズ開始メッセージを送信 (準備完了ボタン付き)
+			# クイズ開始メッセージを送信 (参加ボタン・主催者用開始ボタン付き)
 			start_msg = await self._send_to_vc(view=start_view)
 			if start_msg is None:
 				self.playing = False
 				self.reset()
 				return False
+
+			async def _refresh_players() -> None:
+				ui_state["players"] = await self._player_list_text(player_budget)
+				await _edit()
+
+			self._refresh_start_view = _refresh_players
 
 			# クイズ終了 (self.playing = False) か解析完了まで、サビ解析の進捗を表示し続ける
 			poll_task = asyncio.create_task(self._poll_analysis_progress(ui_state, _edit))
@@ -1613,29 +1603,31 @@ class QuizSession:
 					logger.exception("準備完了メッセージの削除に失敗しました")
 				return False  # 待機中に end() された場合 (全員退出など)
 
-			# サビ解析終了後に開始が選ばれている場合は、解析が終わるまで開始を待つ
-			analysis_deadline = time.monotonic() + self.CHORUS_ANALYSIS_TIMEOUT_SECONDS
-			while self.playing and self.start_after_analysis and self._analysis_in_progress():
-				if self.playback_mode == "chorus":
-					try:
-						await asyncio.wait_for(self.ANALYSIS_DONE.wait(), timeout=max(analysis_deadline - time.monotonic(), 0))
-					except TimeoutError:
-						logger.warning("サビ解析待ちがタイムアウトしました")
-						self.analysis_state = "failed"
-					break
-				# 開始待ち中に投票が変わって「準備完了」が勝った場合は待機を解除する
-				self.START_VOTE_CHANGED.clear()
-				if not self.start_after_analysis or not self._analysis_in_progress():
-					break
-				analysis_wait = asyncio.create_task(self.ANALYSIS_DONE.wait())
-				vote_wait = asyncio.create_task(self.START_VOTE_CHANGED.wait())
+			# 受付終了・参加者確定
+			self.recruiting = False
+			self._refresh_start_view = None
+			if self.finalize_participants() == 0:
 				try:
-					await asyncio.wait({analysis_wait, vote_wait}, return_when=asyncio.FIRST_COMPLETED)
-				finally:
-					for task in (analysis_wait, vote_wait):
-						if not task.done():
-							task.cancel()
-					await asyncio.gather(analysis_wait, vote_wait, return_exceptions=True)
+					await start_msg.delete()
+				except discord.errors.NotFound:
+					pass
+				except discord.errors.HTTPException:
+					logger.exception("開始メッセージの削除に失敗しました")
+				await self._send_to_vc(
+					view=panel_view(PanelTemplates.warning(description=t("view.q.start_button.no_participants"), icon="⏹️"))
+				)
+				self.playing = False
+				self.reset()
+				return False
+
+			# サビ解析完了後に開始が選ばれている場合は、解析が終わるまで開始を待つ
+			analysis_deadline = time.monotonic() + self.CHORUS_ANALYSIS_TIMEOUT_SECONDS
+			if self.playing and self.start_after_analysis and self._analysis_in_progress():
+				try:
+					await asyncio.wait_for(self.ANALYSIS_DONE.wait(), timeout=max(analysis_deadline - time.monotonic(), 0))
+				except TimeoutError:
+					logger.warning("サビ解析待ちがタイムアウトしました")
+					self.analysis_state = "failed"
 			if self.playback_mode == "chorus" and not poll_task.done():
 				poll_task.cancel()
 			if not self.playing:
@@ -1700,9 +1692,6 @@ class QuizSession:
 				self.answer_target_track = None
 				self.is_skipping_current_q_by_exception = False
 				self.q_resolved = False
-
-				# 参加待ちのプレイヤーを参加させる
-				await self.join_queued_players()
 
 				# プレイヤー一覧テキストを更新する
 				logger.debug("- プレイヤー一覧更新")
@@ -2175,17 +2164,13 @@ class QuizSession:
 
 
 if __name__ == "__main__":
-	# ready_threshold_met の純粋ロジックの自己チェック
-	# majority: 厳密に votes > players * 0.5
-	assert ready_threshold_met(0, 3, "majority") is False  # noqa: S101
-	assert ready_threshold_met(1, 3, "majority") is False  # noqa: S101
-	assert ready_threshold_met(2, 3, "majority") is True  # noqa: S101
-	assert ready_threshold_met(1, 2, "majority") is False  # noqa: S101
-	assert ready_threshold_met(1, 1, "majority") is True  # noqa: S101
-	assert ready_threshold_met(0, 0, "majority") is False  # noqa: S101
-	# all: 全員
-	assert ready_threshold_met(2, 3, "all") is False  # noqa: S101
-	assert ready_threshold_met(3, 3, "all") is True  # noqa: S101
+	# 参加者確定で参加表明していないプレイヤーだけが除外される
+	_roster = Roster()
+	for _uid in (1, 2, 3):
+		_roster.add_player(_uid)
+	assert filter_roster_participants(_roster, {1, 3}) == [2]  # noqa: S101
+	assert [player.id for player in _roster.players] == [1, 3]  # noqa: S101
+	assert filter_roster_participants(_roster, {1, 2, 3}) == []  # noqa: S101
 	# サビ再生位置の検証 (None・曲長超過は無効、先頭 0ms は有効)
 	assert is_valid_chorus_position(None, 180000) is False  # noqa: S101
 	assert is_valid_chorus_position(0, 180000) is True  # noqa: S101
@@ -2193,9 +2178,4 @@ if __name__ == "__main__":
 	assert is_valid_chorus_position(180000, 180000) is False  # noqa: S101
 	assert is_valid_chorus_position(5000, None) is True  # noqa: S101
 	assert is_valid_chorus_position(True, 180000) is False  # noqa: S101
-	# 2 択投票の勝者判定 (サビ解析待ちが多ければ True、同数は準備完了)
-	assert after_analysis_wins(0, 0) is False  # noqa: S101
-	assert after_analysis_wins(2, 2) is False  # noqa: S101
-	assert after_analysis_wins(2, 1) is False  # noqa: S101
-	assert after_analysis_wins(1, 2) is True  # noqa: S101
-	print("ready_threshold_met self-check passed")  # noqa: T201
+	print("filter_roster_participants self-check passed")  # noqa: T201

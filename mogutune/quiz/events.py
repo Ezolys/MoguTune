@@ -26,8 +26,11 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
 		# 自分自身とボットは除外
 		if member.id == client.user.id or member.bot:
 			return
-		# 参加待ちの列へ追加する
-		await session.add_queue(member.id)
+		# 参加者受付中のみ途中参加を許可する (クイズ開始後は参加不可)
+		if not session.recruiting:
+			return
+		await session.add_player(member.id)
+		await session.refresh_start_view()
 
 	# クイズが行われているボイスチャンネルから退出した
 	elif before.channel is not None and after.channel is None and before.channel.id == session.channel_id:
@@ -37,19 +40,16 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
 			return
 		# プレイヤーを削除する 場合によってはクイズ終了
 		result = await session.remove_player(member.id)
-		if result == RemoveReason.NO_PLAYERS_LEFT:
-			logger.debug("- プレイヤー数0人: クイズ終了")
+		is_owner = member.id == session.roster.owner_id
+		if result == RemoveReason.NO_PLAYERS_LEFT or is_owner:
+			logger.debug("- プレイヤー数0人またはオーナー退出: クイズ終了")
 			await session.end()
-		elif result == RemoveReason.OWNER_LEFT:
-			logger.debug("- オーナー退出: クイズ終了")
-			await session.end()
-		await session.remove_queue(member.id)
-		# 準備完了票と進行投票を取り消す
+		# 参加表明と進行投票を取り消す
 		# ponytail: しきい値の再評価は次の投票クリック時のみ行う (退出のたびに再評価しない)
-		session.ready_votes.discard(member.id)
-		session.after_analysis_votes.discard(member.id)
+		session.participants.discard(member.id)
 		if session.vote_progression is not None:
 			session.vote_progression.unvote_on_leave(member.id)
+		await session.refresh_start_view()
 
 
 # トラック再生例外イベント
