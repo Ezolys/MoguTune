@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import discord
@@ -163,6 +164,7 @@ class _MessageState:
 	"""メッセージに表示したい状態"""
 
 	view: discord.ui.DesignerView
+	render: Callable[[], None] | None = None
 
 
 class QuizMessageWriter:
@@ -185,11 +187,11 @@ class QuizMessageWriter:
 		self._task = asyncio.create_task(self._run(), name=f"quiz-message-writer-{message.id}")
 		self._task.add_done_callback(self._on_task_done)
 
-	def set_state(self, view: discord.ui.DesignerView) -> None:
-		"""表示したい状態を設定する (実際の編集はワーカーが直列に行う)"""
+	def set_state(self, view: discord.ui.DesignerView, *, render: Callable[[], None] | None = None) -> None:
+		"""表示したい状態を設定する (描画と実際の編集はワーカーが直列に行う)"""
 		if self._closed:
 			return
-		self._desired = _MessageState(view=view)
+		self._desired = _MessageState(view=view, render=render)
 		self._dirty.set()
 
 	def close(self) -> None:
@@ -219,29 +221,42 @@ class QuizMessageWriter:
 			if state is not None:
 				await self._apply(state)
 
+	def _is_stale(self, state: _MessageState) -> bool:
+		"""この状態がクローズまたはより新しい状態の設定で古くなっているかどうか"""
+		return self._closed or self._desired is not state
+
 	async def _apply(self, state: _MessageState) -> None:
 		"""状態を適用し、反映されるまで再適用する"""
 		for attempt in range(1, MAX_APPLY_ATTEMPTS + 1):
+			# より新しい状態が設定されている場合は、古い状態の描画・編集・再試行を行わない
+			if self._is_stale(state):
+				return
 			try:
+				if state.render is not None:
+					state.render()
 				await self._message.edit(view=state.view)
 			except discord.errors.NotFound:
 				self._closed = True
 				return
 			except Exception as e:
 				logger.warning("%s: メッセージ編集に失敗 (%d/%d): %s", self._label, attempt, MAX_APPLY_ATTEMPTS, e)
+				if self._is_stale(state):
+					return
 				await asyncio.sleep(REAPPLY_DELAY_SECONDS)
 				continue
 
 			# より新しい状態が設定されている場合は、この状態の反映確認は行わない
-			if self._desired is not state:
+			if self._is_stale(state):
 				return
 			await asyncio.sleep(VERIFY_DELAY_SECONDS)
-			if self._desired is not state or self._closed:
+			if self._is_stale(state):
 				return
-			if await self._is_reflected(state):
-				return
-			logger.warning("%s: 編集が反映されませんでした (試行 %d/%d)", self._label, attempt, MAX_APPLY_ATTEMPTS)
-			await asyncio.sleep(REAPPLY_DELAY_SECONDS)
+			if not await self._is_reflected(state):
+				if not self._is_stale(state):
+					logger.warning("%s: 編集が反映されませんでした (試行 %d/%d)", self._label, attempt, MAX_APPLY_ATTEMPTS)
+					await asyncio.sleep(REAPPLY_DELAY_SECONDS)
+				continue
+			return
 		await self._report_not_reflected(state)
 
 	async def _is_reflected(self, state: _MessageState) -> bool:
@@ -272,3 +287,80 @@ class QuizMessageWriter:
 				source="message_writer",
 				guild_id=self._guild_id,
 			)
+
+
+async def _self_check() -> None:
+	"""描画が編集直前まで遅延され、新しい状態で古い編集が打ち切られることを確認する"""
+	from types import SimpleNamespace  # noqa: PLC0415
+
+	class _FakeChannel:
+		def __init__(self, message: "_FakeMessage") -> None:
+			self.message = message
+
+		async def fetch_message(self, _message_id: int) -> SimpleNamespace:
+			return SimpleNamespace(components=[SimpleNamespace(to_dict=lambda item=item: item) for item in self.message.payload])
+
+	class _FakeMessage:
+		id = 1
+
+		def __init__(self) -> None:
+			self.payload: list[dict[str, object]] = []
+			self.channel = _FakeChannel(self)
+			self.edit_started = asyncio.Event()
+			self.edit_release: asyncio.Event | None = None
+
+		async def edit(self, *, view: discord.ui.DesignerView) -> None:
+			self.payload = view.to_components()
+			self.edit_started.set()
+			release = self.edit_release
+			if release is not None:
+				await release.wait()
+
+	class _View(discord.ui.DesignerView):
+		def __init__(self) -> None:
+			super().__init__(discord.ui.Container(discord.ui.TextDisplay("initial")), timeout=None)
+
+		def render_text(self, text: str) -> None:
+			self.clear_items()
+			self.add_item(discord.ui.Container(discord.ui.TextDisplay(text)))
+
+	message = _FakeMessage()
+	view = _View()
+	writer = QuizMessageWriter(message, guild_id=1, label="self-check")
+	render_count = 0
+
+	def _render_a() -> None:
+		nonlocal render_count
+		render_count += 1
+		view.render_text("a")
+
+	writer.set_state(view, render=_render_a)
+	assert render_count == 0  # noqa: S101
+	message.edit_release = asyncio.Event()
+	await asyncio.wait_for(message.edit_started.wait(), timeout=2)
+	assert render_count == 1  # noqa: S101
+	assert view.to_components()[0]["components"][0]["content"] == "a"  # noqa: S101
+
+	first_release = message.edit_release
+	second_started = asyncio.Event()
+	message.edit_started = second_started
+	message.edit_release = None
+
+	def _render_b() -> None:
+		view.render_text("b")
+
+	writer.set_state(view, render=_render_b)
+	# 古い編集の完了待ち中に新しい状態が来ても、ビューはまだ書き換えない
+	assert view.to_components()[0]["components"][0]["content"] == "a"  # noqa: S101
+	first_release.set()
+	await asyncio.wait_for(second_started.wait(), timeout=2)
+	assert view.to_components()[0]["components"][0]["content"] == "b"  # noqa: S101
+
+	writer.close()
+	with contextlib.suppress(asyncio.CancelledError):
+		await writer._task  # noqa: SLF001
+
+
+if __name__ == "__main__":
+	asyncio.run(_self_check())
+	print("message_writer self-check passed")  # noqa: T201

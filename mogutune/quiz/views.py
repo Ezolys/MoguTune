@@ -456,6 +456,7 @@ class QuizNextQButtonView(discord.ui.DesignerView):
 	def __init__(self, session_id: int, disabled: bool = False) -> None:
 		self.session_id = session_id
 		self.session = quiz_session_manager.get_session(session_id)
+		self.q_number: int | None = self.session.current_q_number if self.session is not None else None
 		self.next_q_button = discord.ui.Button(
 			style=discord.ButtonStyle.primary,
 			label=t("view.q.next_q_button.label.next"),
@@ -527,6 +528,15 @@ class QuizNextQButtonView(discord.ui.DesignerView):
 				ephemeral=True,
 				delete_after=3,
 			)
+			return
+
+		# 古い問題の「次の問題へ」ボタンが残っていた場合は進行させず無効化する
+		if self.q_number is not None and self.session.current_q_number != self.q_number:
+			self.disable_all_items()
+			try:
+				await interaction.response.edit_message(view=self)
+			except discord.errors.NotFound:
+				pass
 			return
 
 		# 投票モード: 参加者全員が投票できる (過半数で可決)
@@ -659,6 +669,7 @@ class QuizAnswerSelectView(discord.ui.DesignerView):
 			)
 			return
 
+		q_number = self.session.current_q_number
 		result = await self.session.answer(interaction.user.id, interaction.data["values"][0])
 
 		# 選択肢セレクターを即削除して選択し直しを防ぐ
@@ -702,12 +713,12 @@ class QuizAnswerSelectView(discord.ui.DesignerView):
 			# q_msg に正解パネルを表示し、次の問題へボタンを別メッセージで送信する
 			# リプレイ終了は次ボタン待ちにする (自然終了での自動進行を防ぐ。早押しを検知できるよう先に立てる)
 			await self.session.announce_result_with_next(_panel, listen_url=listen_url)
-			# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
-			self.session.schedule_analysis_footer(_panel, _track)
 			# 既に次へ進む要求がある場合は SFX とリプレイをスキップする
-			if self.session.NEXT.is_set():
+			if not self.session.is_question_active(q_number):
 				logger.debug("- 次へ進む要求済みのため SFX とリプレイをスキップ")
 				return
+			# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
+			self.session.schedule_analysis_footer(_panel, _track)
 			# 答えの楽曲の再生位置と音量は SFX の再生と並行して先に取得しておく
 			replay_task = asyncio.create_task(self._prepare_replay(_track))
 			# SFX
@@ -716,19 +727,23 @@ class QuizAnswerSelectView(discord.ui.DesignerView):
 
 			# 答えの楽曲を再生する (終了時間を None にして最後まで再生する)
 			logger.debug("- 正解後再生開始")
-			# ボタンが既に押されて進行要求済み (NEXT 設定済み) の場合はリプレイを再生しない
-			if self.session.NEXT.is_set():
+			# ボタンが既に押されて進行要求済みの場合はリプレイを再生しない
+			if not self.session.is_question_active(q_number):
 				logger.debug("- 次へ進む要求済みのためリプレイをスキップ")
 				replay_task.cancel()
 				return
 			try:
 				_position, _volume = await replay_task
+				if not self.session.is_question_active(q_number):
+					logger.debug("- 次へ進む要求済みのためリプレイをスキップ")
+					return
 				logger.info("Play Position: %s", _position)
 				logger.debug("Resuming track: %s at %s", _track.uri, _position)
 				await self.session.pl.play(_track, start=_position, volume=_volume, paused=False)
 			except Exception:
 				logger.exception("正解後の楽曲再生に失敗しました")
-				self.session.NEXT.set()
+				if self.session.is_question_active(q_number):
+					self.session.NEXT.set()
 
 
 class QuizAnswerButtonView(discord.ui.DesignerView):
@@ -866,6 +881,8 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 		if await _try_advance_resolved(self.session, interaction):
 			return
 
+		q_number = self.session.current_q_number
+
 		# 楽曲を再生していない場合はエラーメッセージを返す (モード共通)
 		if self.session.pl.current is None:
 			await interaction.respond(
@@ -978,24 +995,27 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 		listen_url = await self.session.resolve_track_link_url(_track)
 		# リプレイ終了は次ボタン待ちにする (自然終了での自動進行を防ぐ。早押しを検知できるよう先に立てる)
 		await self.session.announce_result_with_next(_panel, listen_url=listen_url)
+		# ボタンが既に押されて進行要求済みの場合はフッター更新とリプレイを行わない
+		if not self.session.is_question_active(q_number):
+			logger.debug("- 次へ進む要求済みのためリプレイをスキップ")
+			return
 		# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
 		self.session.schedule_analysis_footer(_panel, _track)
 
 		# 答えの楽曲を再生する
 		# ソースが YouTube の場合は Backend API からリプレイ回数が最も多い部分を取得してそこから再生する
 		if self.session.pl.current is not None and self.session.pl.current.uri is not None:
-			# ボタンが既に押されて進行要求済み (NEXT 設定済み) の場合はリプレイを再生しない
-			if self.session.NEXT.is_set():
-				logger.debug("- 次へ進む要求済みのためリプレイをスキップ")
-				return
 			logger.debug("- スキップ後再生開始")
 			try:
 				_position = await self.session.resolve_chorus_position(pl_current)
+				volume = await self.session.music_volume_for(pl_current)
+				if not self.session.is_question_active(q_number):
+					logger.debug("- 次へ進む要求済みのためリプレイをスキップ")
+					return
 				logger.info("Play Position: %s", _position)
 				logger.debug("Resuming track (Skip): %s at %s", pl_current.uri, _position)
-				await self.session.pl.play(
-					pl_current, start=_position, volume=await self.session.music_volume_for(pl_current), paused=False
-				)
+				await self.session.pl.play(pl_current, start=_position, volume=volume, paused=False)
 			except Exception:
 				logger.exception("スキップ後の楽曲再生に失敗しました")
-				self.session.NEXT.set()
+				if self.session.is_question_active(q_number):
+					self.session.NEXT.set()

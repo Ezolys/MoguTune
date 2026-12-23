@@ -200,6 +200,8 @@ class QuizSession:
 	"""解答確定後のリプレイ終了を次ボタン待ちにするかどうか"""
 	q_resolved: bool = False
 	"""現在の問題の解答が確定したかどうか (正解・スキップ・タイムアップなど)"""
+	advancing: bool = False
+	"""次の問題への進行処理中かどうか"""
 
 	NEXT_FALLBACK_SECONDS: int = 15
 	"""解答確定後のリプレイ終了から自動で次の問題へ進むまでの待ち時間 (秒)"""
@@ -562,17 +564,20 @@ class QuizSession:
 		reset_controls: bool = False,
 		listen_url: str | None = MISSING,
 	) -> None:
-		"""q_msg の表示状態を更新する (実際の編集はライターが直列に行う)"""
+		"""q_msg の表示状態を更新する (描画と実際の編集はライターが直列に行う)"""
 		if self.q_writer is None or self.q_view is None:
 			logger.warning("q_msg のライターまたはビューが未初期化のため表示状態の更新をスキップします")
 			return
-		self.q_view.update_panel(
-			panel,
-			show_controls=show_controls,
-			reset_controls=reset_controls,
-			listen_url=listen_url,
+		view = self.q_view
+		self.q_writer.set_state(
+			view,
+			render=lambda: view.update_panel(
+				panel,
+				show_controls=show_controls,
+				reset_controls=reset_controls,
+				listen_url=listen_url,
+			),
 		)
-		self.q_writer.set_state(self.q_view)
 
 	def _close_q_writer(self) -> None:
 		"""q_msg のライターを停止する"""
@@ -580,6 +585,10 @@ class QuizSession:
 			self.q_writer.close()
 			self.q_writer = None
 		self.q_view = None
+
+	def is_question_active(self, q_number: int) -> bool:
+		"""指定した問題が解答確定後の演出中も含めてまだ進行中かどうか"""
+		return self.playing and self.current_q_number == q_number and not self.NEXT.is_set() and not self.advancing
 
 	async def announce_result_with_next(self, panel: Panel, *, listen_url: str | None = None) -> None:
 		"""解答結果を q_msg に表示し、「次の問題へ」ボタンを別メッセージで送信する
@@ -591,6 +600,9 @@ class QuizSession:
 
 		if not self.playing:
 			return
+		q_number = self.current_q_number
+		if not self.is_question_active(q_number):
+			return
 
 		# 早押しを検知できるよう、ボタン送信前に次ボタン待ちの状態にする
 		self.expect_user_next = True
@@ -600,6 +612,15 @@ class QuizSession:
 		next_msg = await self._send_to_vc(view=QuizNextQButtonView(self.guild_id, disabled=False))
 		if next_msg is None:
 			logger.warning("次の問題へボタンの送信に失敗しました (タイムアウト後に自動で次の問題へ進みます)")
+			return
+		if not self.is_question_active(q_number):
+			# 送信中に次の問題へ進まれた場合は、遅れて表示されたボタンを残さない
+			try:
+				await next_msg.delete()
+			except discord.errors.NotFound:
+				pass
+			except Exception:
+				logger.debug("遅延した次の問題へボタンの削除に失敗しました", exc_info=True)
 			return
 		self.next_cleanup_messages.append(next_msg)
 		logger.debug("次の問題へボタンを送信: %s", next_msg.id)
@@ -684,6 +705,7 @@ class QuizSession:
 		if self.is_skipping_current_q_by_exception:
 			return
 
+		q_number = self.current_q_number
 		self.is_skipping_current_q_by_exception = True
 		self.can_answered = False
 		self.q_resolved = True
@@ -717,14 +739,16 @@ class QuizSession:
 				await self.play_sfx(SFX.ERROR, restore=False)
 				await asyncio.sleep(self.PLAYBACK_EXCEPTION_NOTICE_SECONDS)
 		finally:
-			self.NEXT.set()
+			if self.is_question_active(q_number):
+				self.NEXT.set()
 
 	async def reveal_answer_on_timeout(self, track: SonoPlayable) -> None:
 		"""誰も正解しないまま再生が終わった際に正解情報を表示してサビから再生する (スキップと同様)"""
+		q_number = self.current_q_number
 		self.can_answered = False
 		self.q_resolved = True
 		self.expect_user_next = True
-		self.q_results.setdefault(self.current_q_number, None)
+		self.q_results.setdefault(q_number, None)
 		self._resolve_question_record("timed_out")
 		self.q_wait_seconds = 4
 
@@ -742,23 +766,26 @@ class QuizSession:
 
 		# 結果表示と次の問題へボタンを送信する (早期に押された場合はリプレイをスキップする)
 		await self.announce_result_with_next(_panel, listen_url=listen_url)
-		# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
-		self.schedule_analysis_footer(_panel, track)
-
-		# ボタンが既に押されて進行要求済み (NEXT 設定済み) の場合はリプレイを再生しない
-		if self.NEXT.is_set():
+		if not self.is_question_active(q_number):
 			logger.debug("- 次へ進む要求済みのためリプレイをスキップ")
 			return
+		# サビ解析状況は表示を待たせず、完了後にフッターへ追記する
+		self.schedule_analysis_footer(_panel, track)
 
 		_position = await self.resolve_chorus_position(track)
 		logger.info("Play Position: %s", _position)
 		logger.debug(f"Resuming track (Timeout): {track.uri} at {_position}")
 		try:
-			await self.pl.play(track, start=_position, volume=await self.music_volume_for(track), paused=False)
+			volume = await self.music_volume_for(track)
+			if not self.is_question_active(q_number):
+				logger.debug("- 次へ進む要求済みのためリプレイをスキップ")
+				return
+			await self.pl.play(track, start=_position, volume=volume, paused=False)
 		except Exception:
 			logger.error("タイムアップ後の楽曲再生に失敗しました")
 			logger.error(traceback.format_exc())
-			self.NEXT.set()
+			if self.is_question_active(q_number):
+				self.NEXT.set()
 
 	def refresh(self) -> None:
 		"""全プレイヤーの不正解フラグをリセット"""
@@ -787,6 +814,7 @@ class QuizSession:
 		self.roster.owner_id = None
 		self.expect_user_next = False
 		self.q_resolved = False
+		self.advancing = False
 		self.cancel_next_fallback()
 		self.restore_track_after_sfx = True
 		self.sfx_track_playing = None
@@ -817,8 +845,9 @@ class QuizSession:
 
 	async def advance_to_next(self) -> None:
 		"""次の問題へ進む (次ボタンと同じ動作。既に進行要求済みの場合は何もしない)"""
-		if self.NEXT.is_set():
+		if self.NEXT.is_set() or self.advancing:
 			return
+		self.advancing = True
 		self.cancel_next_fallback()
 		self.expect_user_next = False
 		try:
@@ -1024,8 +1053,10 @@ class QuizSession:
 
 		async def _append() -> None:
 			try:
+				if not self.is_question_active(q_number):
+					return
 				analysis = await self.analysis_flag(track)
-				if analysis is None or self.current_q_number != q_number or not self.playing:
+				if analysis is None or not self.is_question_active(q_number):
 					return
 				self._set_q_msg_state(self.set_footer_track_info(panel.copy(), track, analysis), show_controls=False)
 			except Exception:
@@ -1679,6 +1710,7 @@ class QuizSession:
 				await _edit()
 
 				self.NEXT.clear()
+				self.advancing = False
 				self.expect_user_next = False
 				self.cancel_next_fallback()
 				# 前の問題の進行投票をリセットする
