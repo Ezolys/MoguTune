@@ -650,7 +650,7 @@ class QuizAnswerSelectView(discord.ui.DesignerView):
 	async def _prepare_replay(self, track: SonoPlayable) -> tuple[int, int]:
 		"""正解後リプレイの再生位置 (ミリ秒) と音量を取得する"""
 		position = await self.session.resolve_chorus_position(track)
-		volume = await self.session.music_volume_for(track)
+		volume = self.session.PL_VOLUME
 		return position, volume
 
 	# 解答選択肢
@@ -1040,7 +1040,7 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 			logger.debug("- スキップ後再生開始")
 			try:
 				_position = await self.session.resolve_chorus_position(pl_current)
-				volume = await self.session.music_volume_for(pl_current)
+				volume = self.session.PL_VOLUME
 				if not self.session.is_question_active(q_number):
 					logger.debug("- 次へ進む要求済みのためリプレイをスキップ")
 					return

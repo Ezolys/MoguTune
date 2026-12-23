@@ -13,7 +13,7 @@ from mogutune.client import client
 from mogutune.components import PanelTemplates, panel_view
 from mogutune.debug_logger import DebugLogger
 from mogutune.discord_io import safe_edit, safe_send
-from mogutune.normalizer import apply_normalization_limiter
+from mogutune.normalizer import apply_loudness_normalization
 from mogutune.playlists import Playlist
 from mogutune.quiz.manager import quiz_session_manager
 from mogutune.quiz.permissions import check_voice_permissions
@@ -204,8 +204,8 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 				)
 			return
 
-		# ピークリミッターを適用する (失敗してもログのみでクイズは続行する)
-		await apply_normalization_limiter(player)
+		# ラウドネスノーマライゼーションを適用する (失敗してもログのみでクイズは続行する)
+		await apply_loudness_normalization(player)
 
 		# 検索ソース
 		search_source = sonolink.TrackSourceType.YOUTUBE_MUSIC

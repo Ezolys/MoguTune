@@ -19,7 +19,7 @@ from mogutune_core.roster import RemoveReason, Roster
 from pycord.localizer import t
 from sonolink.models import Playable as SonoPlayable
 
-from mogutune import leaderboard, normalizer, telemetry
+from mogutune import leaderboard, telemetry
 from mogutune.chorus import YTMostReplayedAPI
 from mogutune.client import client
 from mogutune.components import (
@@ -228,8 +228,6 @@ class QuizSession:
 	"""結果表示のリンクボタン用URL解決のタイムアウト (秒)"""
 	ANALYSIS_STATUS_FAILED_THRESHOLD: int = 2
 	"""サビ解析状況の取得失敗を「取得できませんでした」と確定するまでの連続失敗回数"""
-	LUFS_PROGRESS_EDIT_INTERVAL_SECONDS: float = 1.5
-	"""ラウドネス解析進捗のメッセージ編集間隔 (秒)"""
 	analysis_state: str = "unknown"
 	"""サビ解析の状態 (unknown / fetching / progress / complete / failed)"""
 	start_after_analysis: bool = False
@@ -386,40 +384,6 @@ class QuizSession:
 			if track.uri == uri:
 				return track
 		return None
-
-	async def music_volume_for(self, track: SonoPlayable) -> int:
-		"""トラックのラウドネス補正後の再生音量を返す (補正できない場合は元の音量)"""
-		return await normalizer.resolve_volume(track, self.PL_VOLUME)
-
-	async def _wait_lufs_analysis(self, state: dict[str, str | bool | int], edit: Callable[[], Awaitable[None]]) -> None:
-		"""全曲のラウドネス解析完了を待つ (進捗を開始メッセージの末尾に表示する)"""
-		if not (normalizer.ENABLED and normalizer.API_URL) or not self.q_tracks:
-			return
-
-		last_edit = 0.0
-
-		async def _progress(done: int, total: int) -> None:
-			nonlocal last_edit
-			state["lufs"] = f"⏳ {t('msg.q.init.lufs_progress', done, total)}"
-			now = time.monotonic()
-			if done < total and now - last_edit < self.LUFS_PROGRESS_EDIT_INTERVAL_SECONDS:
-				return
-			last_edit = now
-			try:
-				await edit()
-			except discord.errors.NotFound:
-				pass
-			except Exception:
-				logger.debug("ラウドネス解析の進捗表示更新に失敗しました", exc_info=True)
-
-		try:
-			await normalizer.prefetch(self.q_tracks, progress=_progress if normalizer.PROGRESS else None)
-		finally:
-			state["lufs"] = ""
-			try:
-				await edit()
-			except Exception:
-				logger.debug("ラウドネス解析の進捗表示の復元に失敗しました", exc_info=True)
 
 	@staticmethod
 	def format_track_title(track: SonoPlayable | None, max_length: int | None = None, *, with_author: bool = False) -> str:
@@ -755,11 +719,10 @@ class QuizSession:
 		logger.info("Play Position: %s", _position)
 		logger.debug(f"Resuming track (Timeout): {track.uri} at {_position}")
 		try:
-			volume = await self.music_volume_for(track)
 			if not self.is_question_active(q_number):
 				logger.debug("- 次へ進む要求済みのためリプレイをスキップ")
 				return
-			await self.pl.play(track, start=_position, volume=volume, paused=False)
+			await self.pl.play(track, start=_position, volume=self.PL_VOLUME, paused=False)
 		except Exception:
 			logger.error("タイムアップ後の楽曲再生に失敗しました")
 			logger.error(traceback.format_exc())
@@ -932,7 +895,7 @@ class QuizSession:
 					await self.pl.play(
 						self.original_track_before_sfx,
 						start=self.original_position_before_sfx,
-						volume=await self.music_volume_for(self.original_track_before_sfx),
+						volume=self.PL_VOLUME,
 						paused=not self.was_playing_before_sfx,
 					)
 					if not self.was_playing_before_sfx:
@@ -1427,9 +1390,6 @@ class QuizSession:
 				except Exception:
 					logger.debug("楽曲名の上書き取得に失敗", exc_info=True)
 
-			# ラウドネス解析の非同期先読み (サビモードでは構成解析待ちの間に完了させる)
-			normalizer.start_prefetch(self.q_tracks)
-
 			# 出題対象のサビ解析状況 (取得できなければ None)
 			urls = await self._resolved_youtube_urls()
 			self.analysis_urls = urls
@@ -1488,14 +1448,12 @@ class QuizSession:
 				len(t("msg.q.init.analysis_fetching")) + len(analysis_note),
 				len(t("msg.q.init.analysis_unavailable")) + len(analysis_note),
 			)
-			lufs_reserve = len("\n\n" + t("msg.q.init.lufs_progress", 9999, 9999))
 			fixed_text_budget = (
 				info_heading_len
 				+ len(playlist_line)
 				+ len(t("msg.q.init.description_body", q_count, ""))
 				+ len(playback_mode_line)
 				+ card_text_len
-				+ lufs_reserve
 				+ analysis_heading_len
 				+ 2
 				+ analysis_desc_max
@@ -1505,20 +1463,17 @@ class QuizSession:
 			logger.debug("- プレイヤー一覧生成")
 			player_list_text = await self._player_list_text(player_budget)
 
-			# 開始メッセージの表示状態 (サビ解析の進捗行 / 解析完了フラグ / 取得失敗回数 / ラウドネス解析の進捗行 / プレイヤー一覧)
+			# 開始メッセージの表示状態 (サビ解析の進捗行 / 解析完了フラグ / 取得失敗回数 / プレイヤー一覧)
 			ui_state: dict[str, str | bool | int] = {
 				"analysis": analysis_line or "",
 				"analysis_done": analysis_done,
 				"analysis_failures": 0 if analysis_line is not None else 1,
-				"lufs": "",
 				"players": player_list_text,
 			}
 			edit_lock = asyncio.Lock()
 
 			def _render_panels() -> list[Panel]:
 				desc = t("msg.q.init.description_body", q_count, str(ui_state["players"])) + playback_mode_line
-				if ui_state["lufs"]:
-					desc += "\n\n" + str(ui_state["lufs"])
 				info_panel = PanelTemplates.info(
 					title=t("msg.q.init.title"),
 					description=desc,
@@ -1687,10 +1642,6 @@ class QuizSession:
 					await prefetch_title_overrides(self.q_tracks)
 				except Exception:
 					logger.debug("楽曲名の上書き取得に失敗", exc_info=True)
-				normalizer.start_prefetch(self.q_tracks)
-
-			# 全曲のラウドネス解析完了を待つ (間に合わなかった曲は原音で再生され、後からバックグラウンドで補正される)
-			await self._wait_lufs_analysis(ui_state, _edit)
 
 			for i, q in enumerate(self.q_tracks, 1):
 				if not self.playing:
@@ -1766,7 +1717,7 @@ class QuizSession:
 				start_position = self.chorus_positions.get(q.uri, 0) if self.playback_mode == "chorus" and q.uri is not None else 0
 				if start_position:
 					logger.debug("サビ位置から再生: %s (%d ms)", q.uri, start_position)
-				await self.pl.play(q, start=start_position, volume=await self.music_volume_for(q), paused=False)
+				await self.pl.play(q, start=start_position, volume=self.PL_VOLUME, paused=False)
 				await self.NEXT.wait()  # 待機
 				if not self.is_skipping_current_q_by_exception:
 					await self.pl.pause()  # 念の為一時停止

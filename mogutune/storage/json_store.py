@@ -30,7 +30,6 @@ _DEFAULT_DATA: dict[str, Any] = {
 	"playlists": {},
 	"presets": [],
 	"leaderboard": {},
-	"loudness_cache": {},
 	"bot_state": {},
 }
 
@@ -296,22 +295,6 @@ class JsonStorage:
 		)
 		return higher + 1, copy.deepcopy(doc)
 
-	async def get_lufs(self, uri: str) -> float | None:
-		"""LUFS キャッシュを取得する"""
-		doc = self._data["loudness_cache"].get(uri)
-		lufs = doc.get("lufs") if isinstance(doc, dict) else None
-		if isinstance(lufs, (int, float)) and not isinstance(lufs, bool):
-			return float(lufs)
-		return None
-
-	async def set_lufs(self, uri: str, lufs: float) -> None:
-		"""LUFS キャッシュを保存する"""
-
-		def mutate(data: dict[str, Any]) -> None:
-			data["loudness_cache"][uri] = {"lufs": lufs}
-
-		await self._commit(mutate)
-
 	async def get_maintenance_state(self) -> dict[str, object] | None:
 		"""メンテナンス状態を取得する"""
 		doc = self._data["bot_state"].get(_MAINTENANCE_ID)
@@ -392,8 +375,6 @@ async def _self_check() -> None:
 		assert entry is not None  # noqa: S101
 		assert entry["correct"] == 2  # noqa: S101
 
-		await store.set_lufs("https://example.com/track", -14.5)
-		assert await store.get_lufs("https://example.com/track") == -14.5  # noqa: S101
 		await store.set_maintenance_state(enabled=True, updated_by="test", message="メンテナンス")
 		state = await store.get_maintenance_state()
 		assert state is not None  # noqa: S101
@@ -404,7 +385,6 @@ async def _self_check() -> None:
 		reloaded_settings = await reloaded.get_guild_settings(123)
 		assert reloaded_settings is not None  # noqa: S101
 		assert reloaded_settings.get("artist_in_answers") is True  # noqa: S101
-		assert await reloaded.get_lufs("https://example.com/track") == -14.5  # noqa: S101
 
 		path.write_text("{invalid", encoding="utf-8")
 		broken = JsonStorage(path)

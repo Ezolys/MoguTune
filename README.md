@@ -414,7 +414,7 @@ Docker を使わずに直接実行することもできます。
 | `SFX_VOLUME` | 任意 | 効果音の音量 (デフォルト: `10`) |
 | `MAX_SESSIONS` | 任意 | 同時に実行できるクイズの最大セッション数 (デフォルト: `0` = 無制限) |
 | `SFX_QUIZ_*` | 任意 | クイズの効果音 ([効果音](#効果音)を参照) |
-| `NORMALIZE_*` | 任意 | 楽曲の音量をラウドネス補正する設定 (`NORMALIZE_ENABLED` で有効/無効を切り替え) |
+| `NORMALIZE_*` | 任意 | 楽曲の音量をラウドネス補正する設定 (L3N-Plugin の `loudnessNormalization` フィルタへ渡す。`NORMALIZE_ENABLED` で有効/無効を切り替え) |
 | `PLUGINS_LAVASRC_SPOTIFY_CLIENT_ID` / `PLUGINS_LAVASRC_SPOTIFY_CLIENT_SECRET` | 任意 | Spotify のURLを使う場合に必要 ([Spotify Developer Dashboard](https://developer.spotify.com/) で取得) |
 | `SERVER_ADDRESS` / `SERVER_PORT` / `LAVALINK_SERVER_PASSWORD` | 任意 | Lavalink サーバー本体の設定 (`LAVALINK_*` 側と合わせる) |
 | `UPTIME_KUMA_PUSH_URL` | 任意 | 設定すると [Uptime Kuma](https://github.com/louislam/uptime-kuma) へ死活監視の heartbeat を送信 |

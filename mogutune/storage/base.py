@@ -72,14 +72,6 @@ class Storage(Protocol):
 		"""ユーザーの順位 (1始まり) とエントリを返す (未登録は (0, None))"""
 		...
 
-	async def get_lufs(self, uri: str) -> float | None:
-		"""LUFS キャッシュを取得する"""
-		...
-
-	async def set_lufs(self, uri: str, lufs: float) -> None:
-		"""LUFS キャッシュを保存する"""
-		...
-
 	async def get_maintenance_state(self) -> dict[str, object] | None:
 		"""メンテナンス状態を取得する"""
 		...

@@ -109,18 +109,6 @@ class MongoStorage:
 		higher = await DBManager.col_leaderboard.count_documents({"guild_id": guild_id, "correct": {"$gt": correct_value}})
 		return higher + 1, doc
 
-	async def get_lufs(self, uri: str) -> float | None:
-		"""LUFS キャッシュを取得する"""
-		doc = await DBManager.db.get_collection("loudness_cache").find_one({"_id": uri})
-		lufs = doc.get("lufs") if isinstance(doc, dict) else None
-		if isinstance(lufs, (int, float)) and not isinstance(lufs, bool):
-			return float(lufs)
-		return None
-
-	async def set_lufs(self, uri: str, lufs: float) -> None:
-		"""LUFS キャッシュを保存する"""
-		await DBManager.db.get_collection("loudness_cache").replace_one({"_id": uri}, {"_id": uri, "lufs": lufs}, upsert=True)
-
 	async def get_maintenance_state(self) -> dict[str, object] | None:
 		"""メンテナンス状態を取得する"""
 		return await DBManager.db.get_collection("bot_state").find_one({"_id": _MAINTENANCE_ID})
