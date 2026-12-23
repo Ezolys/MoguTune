@@ -1520,9 +1520,7 @@ class QuizSession:
 				if tracks.artwork:
 					info_panel.thumbnail_url = tracks.artwork
 				analysis = str(ui_state["analysis"])
-				if ui_state["analysis_done"]:
-					analysis_icon = "✅"
-				elif analysis:
+				if analysis:
 					analysis_icon = "⏳"
 					analysis += "\n\n" + t(analysis_note_key)
 				elif int(ui_state["analysis_failures"]) >= self.ANALYSIS_STATUS_FAILED_THRESHOLD:
@@ -1531,6 +1529,8 @@ class QuizSession:
 				else:
 					analysis_icon = "⏳"
 					analysis = t("msg.q.init.analysis_fetching") + "\n\n" + t(analysis_note_key)
+				if ui_state["analysis_done"]:
+					return [info_panel]
 				analysis_panel = PanelTemplates.info(
 					title=t("msg.q.init.analysis_title"),
 					description=analysis,
