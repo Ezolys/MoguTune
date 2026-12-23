@@ -354,9 +354,11 @@ class QuizSession:
 		return self.roster.get(user_id)
 
 	async def _player_list_text(self, max_chars: int) -> str:
-		"""参加者一覧テキストを生成する (上限を超える分は「他 N 人」に省略する)"""
+		"""参加表明しているプレイヤーの一覧テキストを生成する (上限を超える分は「他 N 人」に省略する)"""
 		lines: list[str] = []
 		for p in self.roster.players:
+			if p.id not in self.participants:
+				continue
 			member: discord.Member | None = await self.guild.get_or_fetch(discord.Member, p.id)
 			name = str(p.id) if member is None else (member.mention or member.display_name)
 			lines.append(f"  - {name}")

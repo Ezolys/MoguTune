@@ -410,12 +410,10 @@ class QuizReadyButtonView(discord.ui.DesignerView):
 			session.participants.discard(interaction.user.id)
 		else:
 			session.participants.add(interaction.user.id)
-		self.join_button.label = self._join_label()
 
-		try:
-			await interaction.response.edit_message(view=self)
-		except discord.errors.NotFound:
-			pass
+		# 参加者一覧とボタン表示を更新する
+		await interaction.response.defer()
+		await session.refresh_start_view()
 
 	async def _start_quiz(self, interaction: discord.Interaction, *, after_analysis: bool) -> None:
 		if interaction.user is None:
