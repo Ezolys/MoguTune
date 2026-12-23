@@ -7,7 +7,7 @@ MoguTune 本体は [MIT License](LICENSE) で配布されています。
 - 推移的依存のライセンスは、各パッケージの配布物に含まれる LICENSE に従います。
 - ライセンス全文は末尾の「ライセンス全文」にまとめています。
 
-## 1. Python 依存
+## 1. ライブラリー
 
 | パッケージ | ライセンス | 著作権者 / 作者 | ソース |
 | --- | --- | --- | --- |
@@ -18,9 +18,8 @@ MoguTune 本体は [MIT License](LICENSE) で配布されています。
 | pymongo | Apache-2.0 | The MongoDB Python Team | https://www.mongodb.org |
 | uuid-utils | BSD-3-Clause | Copyright © 2023 Amin Alaee | https://github.com/aminalaee/uuid-utils |
 
-`mogutune-core` は MoguTune の自前パッケージ (MIT) のため除外しています。
 
-## 2. Lavalink とプラグイン
+## 2. Lavalink / プラグイン
 
 | ソフトウェア | ライセンス | 著作権者 | ソース |
 | --- | --- | --- | --- |
@@ -28,7 +27,7 @@ MoguTune 本体は [MIT License](LICENSE) で配布されています。
 | Lavalink Docker イメージ | MIT | 同上 | https://ghcr.io/lavalink-devs/lavalink |
 | LavaSrc (MoguTune フォーク) | Apache-2.0 | Copyright topi314 and contributors | https://github.com/Ezolys/LavaSrc |
 | youtube-source (MoguTune フォーク) | MIT | Copyright (c) 2024 devoxin | https://github.com/Ezolys/youtube-source |
-| L3N-Plugin | 自前 (Ezolys/L3N-Plugin) | Ezolys | https://github.com/Ezolys/L3N-Plugin |
+| L3N-Plugin | Apache-2.0 | Ezolys | https://github.com/Ezolys/L3N-Plugin |
 
 ### フォークしたプラグインの変更内容
 
@@ -41,7 +40,7 @@ Lavalink の設定 (`application.yml`) では、以下のプラグインは上�
   - 変更点: プレイリストを日本語化して YouTube Music の曲名を使用するよう変更し、YouTube Music の動画種別を `pluginInfo` として公開。
   - ライセンス: MIT (Copyright (c) 2024 devoxin)。
 
-## 3. 外部サービス (ソフトウェアの同梱ではないもの)
+## 3. 外部サービス
 
 MoguTune は以下の外部サービスと通信します。各サービスの利用規約に従ってください。
 
@@ -52,7 +51,7 @@ MoguTune は以下の外部サービスと通信します。各サービスの�
 - `cipher.kikkia.dev` (youtube-source の remoteCipher)
 - MongoDB (SSPL-1.0)
 - Uptime Kuma
-- MoguTune Backend API / MoguTune Dashboard / MoguTune-Core (自前の別リポジトリ)
+- MoguTune Backend API / MoguTune Dashboard / MoguTune-Core
 
 ## 4. ライセンス全文
 
