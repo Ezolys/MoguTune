@@ -77,6 +77,17 @@ _SFX_RESOLVE_CACHE_MAX = 64
 _sfx_resolve_cache: dict[str, SonoPlayable] = {}
 
 
+@dataclass
+class RaiseHandWindow:
+	"""早押しの判定ウィンドウ (Snowflake 昇順で勝者を決める)"""
+
+	candidates: list[tuple[int, int]] = field(default_factory=list)
+	done: asyncio.Event = field(default_factory=asyncio.Event)
+	winner_snowflake: int | None = None
+	rejected: dict[int, answers.RaiseHandError] = field(default_factory=dict)
+	task: asyncio.Task | None = field(default=None, repr=False, compare=False)
+
+
 def filter_roster_participants(roster: Roster, participants: set[int]) -> list[int]:
 	"""roster から participants に含まれないプレイヤーを削除し、削除したIDを返す"""
 	removed = [player.id for player in roster.players if player.id not in participants]
@@ -201,8 +212,12 @@ class QuizSession:
 
 	NEXT_FALLBACK_SECONDS: int = 15
 	"""解答確定後のリプレイ終了から自動で次の問題へ進むまでの待ち時間 (秒)"""
+	RAISE_HAND_WINDOW_SECONDS: float = 0.15
+	"""早押しの判定ウィンドウ (秒)。この間の押下を Snowflake 昇順で評価する"""
 	next_fallback_task: asyncio.Task | None = field(default=None, repr=False, compare=False)
 	"""リプレイ終了後の自動進行タスク"""
+	_raise_hand_window: RaiseHandWindow | None = field(default=None, repr=False, compare=False)
+	"""受付中の早押し判定ウィンドウ"""
 	q_writer: QuizMessageWriter | None = field(default=None, repr=False, compare=False)
 	"""q_msg の表示を直列に更新するライター"""
 	q_view: discord.ui.DesignerView | None = field(default=None, repr=False, compare=False)
@@ -758,6 +773,7 @@ class QuizSession:
 		self.q_resolved = False
 		self.advancing = False
 		self.cancel_next_fallback()
+		self.cancel_raise_hand_window()
 		self.restore_track_after_sfx = True
 		self.sfx_track_playing = None
 		self.answer_pause_position = 0
@@ -1664,6 +1680,7 @@ class QuizSession:
 				self.advancing = False
 				self.expect_user_next = False
 				self.cancel_next_fallback()
+				self.cancel_raise_hand_window()
 				# 前の問題の進行投票をリセットする
 				if self.vote_progression is not None:
 					self.vote_progression.reset()
@@ -1851,64 +1868,39 @@ class QuizSession:
 		except Exception:
 			return await DebugLogger.report_internal_error(traceback.format_exc())
 
-	async def raise_hand(self, interaction: discord.Interaction, user_id: int) -> None:
-		"""再生を一時停止して解答の選択肢を送信する"""
-		from mogutune.quiz.views import QuizAnswerSelectView  # noqa: PLC0415
+	def _build_answer_state(self, current_track: SonoPlayable | None) -> answers.AnswerState:
+		"""早押し受理判定用の状態を組み立てる"""
+		state = answers.AnswerState()
+		state.current_track_uri = current_track.uri if current_track is not None else None
+		state.answering_player_id = self.answering_player.id if self.answering_player is not None else None
+		state.can_answer = self.can_answered
+		state.question_started_at = self.q_start_time
+		return state
 
-		# 解答までにかかった時間と時刻を計算
-		answer_dt = datetime.datetime.now(tz=datetime.UTC)
-		answer_time_sec = -1 if self.q_start_time is None else f"{(answer_dt - self.q_start_time).total_seconds():.3f}"
+	def _answer_time_sec(self) -> str:
+		"""問題開始からの経過時間 (表示用)"""
+		if self.q_start_time is None:
+			return "-1"
+		return f"{(datetime.datetime.now(tz=datetime.UTC) - self.q_start_time).total_seconds():.3f}"
 
-		logger.debug(f"解答開始: {user_id}")
-		if self.pl is None:
-			await interaction.followup.send(
-				view=panel_view(
-					PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error("Session.player is None"))
-				),
-				ephemeral=True,
-			)
-			return
-		if self.guild is None:
-			await interaction.followup.send(
-				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error("Session.guild is None"))),
-				ephemeral=True,
-			)
-			return
-
-		# 解答対象のトラックを受理判定の前に捕獲する (以降の await 中に player.current が None になっても判定を維持する)
-		current_track = self.pl.current
-
-		# 早押しの受理判定 (core)
-		answer_state = answers.AnswerState()
-		answer_state.current_track_uri = current_track.uri if current_track is not None else None
-		answer_state.answering_player_id = self.answering_player.id if self.answering_player is not None else None
-		answer_state.can_answer = self.can_answered
-		answer_state.question_started_at = self.q_start_time
-		result = answers.check_raise_hand(answer_state, self.roster, user_id)
-
-		# 再生中ではない場合
-		if result is answers.RaiseHandError.NOT_PLAYING:
-			await interaction.followup.send(
-				view=panel_view(
-					PanelTemplates.warning(
-						description=t("msg.q.answering.not_playing.description"),
-					)
-				),
+	async def _send_raise_hand_error(self, interaction: discord.Interaction, error: answers.RaiseHandError) -> None:
+		"""早押しの拒否理由を ephemeral で返す"""
+		if error is answers.RaiseHandError.NOT_PLAYING:
+			await interaction.respond(
+				view=panel_view(PanelTemplates.warning(description=t("msg.q.answering.not_playing.description"))),
 				ephemeral=True,
 				delete_after=2,
 			)
 			return
-
-		if result is answers.RaiseHandError.ALREADY_ANSWERING:
+		if error is answers.RaiseHandError.ALREADY_ANSWERING and self.answering_player is not None and self.guild is not None:
 			# 解答中のプレイヤー名を取得
 			mb = await self.guild.get_or_fetch(discord.Member, self.answering_player.id)
 			pn = mb.mention if mb is not None else str(self.answering_player.id)
-			# 既に解答中のプレイヤーがいる場合はエラーメッセージを送信する
-			await interaction.followup.send(
+			await interaction.respond(
 				view=panel_view(
 					PanelTemplates.warning(
 						title=t("msg.q.answering.title"),
-						description=t("msg.q.answering.already.description", pn, answer_time_sec),
+						description=t("msg.q.answering.already.description", pn, self._answer_time_sec()),
 						icon="⚠️",
 					)
 				),
@@ -1916,47 +1908,141 @@ class QuizSession:
 				delete_after=3,
 			)
 			return
-
-		if result is answers.RaiseHandError.CANNOT_ANSWER:
-			# 解答ができない状態の場合はエラーメッセージを送信する
-			await interaction.respond(
-				view=panel_view(
-					PanelTemplates.warning(
-						description=t("view.q.answer_button.cannot_answered"),
-					)
-				),
-				ephemeral=True,
-				delete_after=3,
-			)
-			return
-
-		if result is answers.RaiseHandError.NOT_JOINED:
+		if error is answers.RaiseHandError.NOT_JOINED:
 			# クイズに参加していないユーザーがクリックした場合はエラーメッセージを返す
-			await interaction.followup.send(
+			await interaction.respond(
 				view=panel_view(PanelTemplates.error(description=t("view.q.answer_button.not_joined"))),
 				ephemeral=True,
 				delete_after=3,
 			)
 			return
-
-		if result is answers.RaiseHandError.MISS:
+		if error is answers.RaiseHandError.MISS:
 			# お手つき中のプレイヤーをはじく (プレイヤー数一人の場合ははじかない)
-			await interaction.followup.send(
+			await interaction.respond(
 				view=panel_view(PanelTemplates.error(description=t("view.q.answer_button.miss"))),
 				ephemeral=True,
 				delete_after=3,
 			)
 			return
+		# CANNOT_ANSWER (ALREADY_ANSWERING で解答者が取れない場合もここへフォールバック)
+		await interaction.respond(
+			view=panel_view(PanelTemplates.warning(description=t("view.q.answer_button.cannot_answered"))),
+			ephemeral=True,
+			delete_after=3,
+		)
 
-		# 解答中プレイヤーを設定
-		pl = result
-		self.answering_player = pl
-		# 解答対象トラックを確定する
-		self.answer_target_track = current_track
+	async def _decide_raise_hand_window(self, window: RaiseHandWindow) -> None:
+		"""判定ウィンドウ終了後に Snowflake 昇順で勝者を確定する"""
+		try:
+			await asyncio.sleep(self.RAISE_HAND_WINDOW_SECONDS)
+			current_track = self.pl.current if self.pl is not None else None
+			answer_state = self._build_answer_state(current_track)
+			answer_state.can_answer = answer_state.can_answer and self.playing and not self.q_resolved
+			winner, rejected = answers.select_raise_hand_winner(answer_state, self.roster, window.candidates)
+			window.rejected = rejected
+			if winner is not None:
+				snowflake, user_id = winner
+				player = self.roster.get(user_id)
+				if player is None:
+					window.rejected[user_id] = answers.RaiseHandError.NOT_JOINED
+				else:
+					window.winner_snowflake = snowflake
+					self.answering_player = player
+					self.answer_target_track = current_track
+					logger.debug("早押し確定: user=%s snowflake=%s 候補=%d", user_id, snowflake, len(window.candidates))
+		except asyncio.CancelledError:
+			for _snowflake, user_id in window.candidates:
+				window.rejected.setdefault(user_id, answers.RaiseHandError.CANNOT_ANSWER)
+			raise
+		except Exception:
+			logger.exception("早押し判定ウィンドウの処理に失敗しました")
+			for _snowflake, user_id in window.candidates:
+				window.rejected.setdefault(user_id, answers.RaiseHandError.CANNOT_ANSWER)
+		finally:
+			if self._raise_hand_window is window:
+				self._raise_hand_window = None
+			window.task = None
+			window.done.set()
+
+	def cancel_raise_hand_window(self) -> None:
+		"""受付中の早押し判定ウィンドウを破棄する"""
+		window = self._raise_hand_window
+		if window is None:
+			return
+		self._raise_hand_window = None
+		for _snowflake, user_id in window.candidates:
+			window.rejected.setdefault(user_id, answers.RaiseHandError.CANNOT_ANSWER)
+		if window.task is not None and not window.task.done():
+			window.task.cancel()
+		window.done.set()
+
+	async def raise_hand(self, interaction: discord.Interaction, user_id: int) -> None:
+		"""早押しを受け付け、判定ウィンドウ後に再生を一時停止して解答の選択肢を送信する"""
+		from mogutune.quiz.views import QuizAnswerSelectView  # noqa: PLC0415
+
+		logger.debug(f"解答開始: {user_id}")
+		if self.pl is None:
+			await interaction.respond(
+				view=panel_view(
+					PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error("Session.player is None"))
+				),
+				ephemeral=True,
+			)
+			return
+		if self.guild is None:
+			await interaction.respond(
+				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error("Session.guild is None"))),
+				ephemeral=True,
+			)
+			return
+
+		# 解答対象のトラックを受理判定の前に捕獲する (以降の await 中に player.current が None になっても判定を維持する)
+		current_track = self.pl.current
+		result = answers.check_raise_hand(self._build_answer_state(current_track), self.roster, user_id)
+		if isinstance(result, answers.RaiseHandError):
+			await self._send_raise_hand_error(interaction, result)
+			return
+
+		# 押下を同期的にウィンドウへ登録してから defer する (defer の応答順に左右されないようにする)
+		window = self._raise_hand_window
+		if window is None:
+			window = RaiseHandWindow()
+			self._raise_hand_window = window
+			window.candidates.append((interaction.id, user_id))
+			window.task = asyncio.create_task(self._decide_raise_hand_window(window), name=f"quiz-raise-hand-{self.guild_id}")
+		else:
+			window.candidates.append((interaction.id, user_id))
+
+		try:
+			await interaction.response.defer()
+		except Exception:
+			# 応答できなかった押下は候補から外す (勝者に選ばれていた場合は状態を戻す)
+			window.candidates = [candidate for candidate in window.candidates if candidate[0] != interaction.id]
+			if window.winner_snowflake == interaction.id:
+				window.winner_snowflake = None
+				self.answering_player = None
+				self.answer_target_track = None
+			raise
+		await window.done.wait()
+
+		# 勝者以外は拒否理由を返す (勝者より後に押した人は「解答中」扱い)
+		if window.winner_snowflake != interaction.id:
+			error = window.rejected.get(user_id, answers.RaiseHandError.ALREADY_ANSWERING)
+			await self._send_raise_hand_error(interaction, error)
+			return
+
+		# 解答中プレイヤーと対象トラックは判定時に確定済み
+		pl = self.answering_player
+		if pl is None:
+			await self._send_raise_hand_error(interaction, answers.RaiseHandError.CANNOT_ANSWER)
+			return
+
+		# 解答までにかかった時間を計算
+		answer_time_sec = self._answer_time_sec()
 
 		# 解答中のプレイヤー名を取得
-		mb = await self.guild.get_or_fetch(discord.Member, self.answering_player.id)
-		pn = mb.mention if mb is not None else str(self.answering_player.id)
+		mb = await self.guild.get_or_fetch(discord.Member, pl.id)
+		pn = mb.mention if mb is not None else str(pl.id)
 
 		# 部品を無効化
 		# if interaction.view is not None:

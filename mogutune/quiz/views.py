@@ -875,9 +875,7 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 		if await _try_advance_resolved(self.session, interaction):
 			return
 
-		await interaction.response.defer()
-
-		# 再生停止&解答セレクター送信
+		# 受付登録・defer・再生停止&解答セレクター送信は raise_hand 内で行う
 		await self.session.raise_hand(interaction, interaction.user.id)
 
 	# スキップボタン
