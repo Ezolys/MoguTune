@@ -21,8 +21,12 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
 	if session is None:
 		return
 
-	# クイズが行われているボイスチャンネルに参加した
-	if after.channel is not None and after.channel.id == session.channel_id:
+	# クイズが行われているボイスチャンネルに参加した (ミュート等の状態変更は除く)
+	if (
+		after.channel is not None
+		and after.channel.id == session.channel_id
+		and (before.channel is None or before.channel.id != session.channel_id)
+	):
 		# 自分自身とボットは除外
 		if member.id == client.user.id or member.bot:
 			return
@@ -32,8 +36,12 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
 		await session.add_player(member.id)
 		await session.refresh_start_view()
 
-	# クイズが行われているボイスチャンネルから退出した
-	elif before.channel is not None and after.channel is None and before.channel.id == session.channel_id:
+	# クイズが行われているボイスチャンネルから退出・別チャンネルへ移動した
+	elif (
+		before.channel is not None
+		and before.channel.id == session.channel_id
+		and (after.channel is None or after.channel.id != session.channel_id)
+	):
 		# 自分が退出した場合はクイズを終了する
 		if member.id == client.user.id:
 			await quiz_session_manager.end_session(member.guild.id)

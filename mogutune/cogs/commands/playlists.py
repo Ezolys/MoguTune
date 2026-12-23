@@ -18,6 +18,7 @@ from mogutune.debug_logger import DebugLogger
 from mogutune.playlists import MAX_PLAYLISTS_PER_GUILD, Playlist
 from mogutune.quiz.results import paginate_lines
 from mogutune.storage import storage
+from mogutune.text_safety import escape_markdown
 from mogutune.track_adapter import unpack_search
 from mogutune.url_query_labels import get_url_autocomplete_choice
 
@@ -200,7 +201,16 @@ class PlaylistCommands(discord.Cog):
 			await storage.add_playlist(doc)
 
 			await ctx.followup.send(
-				view=panel_view(PanelTemplates.success(description=t("cmd.playlist.add.registered", preset_name, track_count, url))),
+				view=panel_view(
+					PanelTemplates.success(
+						description=t(
+							"cmd.playlist.add.registered",
+							escape_markdown(preset_name),
+							track_count,
+							escape_markdown(url),
+						)
+					)
+				),
 				ephemeral=True,
 			)
 		except Exception:
@@ -229,7 +239,7 @@ class PlaylistCommands(discord.Cog):
 				)
 				return
 
-			lines = [t("cmd.playlist.list.line", pl.name, pl.track_count, pl.url) for pl in playlists]
+			lines = [t("cmd.playlist.list.line", escape_markdown(pl.name), pl.track_count, escape_markdown(pl.url)) for pl in playlists]
 			pages = paginate_lines(lines, LIST_PAGE_MAX_CHARS)
 			if len(pages) > 1:
 				await ctx.respond(view=PresetListView(pages, ctx.author.id))
@@ -340,9 +350,9 @@ class PlaylistCommands(discord.Cog):
 
 			description = "\n\n".join(
 				[
-					f"**{t('cmd.playlist.detail.name')}**\n{pl.name}",
-					f"**{t('cmd.playlist.detail.description')}**\n{pl.description or '-'}",
-					f"**{t('cmd.playlist.detail.url')}**\n{pl.url}",
+					f"**{t('cmd.playlist.detail.name')}**\n{escape_markdown(pl.name)}",
+					f"**{t('cmd.playlist.detail.description')}**\n{escape_markdown(pl.description) if pl.description else '-'}",
+					f"**{t('cmd.playlist.detail.url')}**\n{escape_markdown(pl.url)}",
 					f"**{t('cmd.playlist.detail.author')}**: {author_label}",
 					f"**{t('cmd.playlist.detail.created_at')}**: <t:{int(pl.created_at.timestamp())}:f>",
 					f"**{t('cmd.playlist.detail.track_count')}**: {pl.track_count}",

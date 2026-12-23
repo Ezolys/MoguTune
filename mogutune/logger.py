@@ -1,6 +1,22 @@
 import logging
 import logging.handlers
+import re
 from pathlib import Path
+
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+def _sanitize_log_text(text: str) -> str:
+	"""ログ出力に含まれる改行・制御文字をエスケープする"""
+	text = text.replace("\r", "\\r").replace("\n", "\\n")
+	return _CONTROL_CHARS_RE.sub(lambda match: f"\\x{ord(match.group()):02x}", text)
+
+
+class SanitizingFormatter(logging.Formatter):
+	"""メッセージ中の改行・制御文字をエスケープするフォーマッタ"""
+
+	def formatMessage(self, record: logging.LogRecord) -> str:  # noqa: N802
+		return _sanitize_log_text(super().formatMessage(record))
 
 
 def setup_logging(console_level: int = logging.INFO, file_level: int = logging.DEBUG) -> None:
@@ -11,7 +27,7 @@ def setup_logging(console_level: int = logging.INFO, file_level: int = logging.D
 
 	# 2. フォーマッタを定義
 	# ログの出力形式をここで統一できる
-	log_formatter = logging.Formatter(
+	log_formatter = SanitizingFormatter(
 		# [日時.ミリ秒] [ログレベル(左寄せ8文字)] [ロガー名] メッセージ
 		fmt="[%(asctime)s.%(msecs)03d] [%(levelname)-8s] [%(name)s] %(message)s",
 		datefmt="%Y-%m-%d %H:%M:%S",
@@ -53,3 +69,8 @@ def setup_logging(console_level: int = logging.INFO, file_level: int = logging.D
 	# logging.getLogger("urllib3").setLevel(logging.INFO)
 
 	logging.info("ロガーの設定が完了しました。")
+
+
+if __name__ == "__main__":
+	assert _sanitize_log_text("a\nb\r\x1b[31m") == "a\\nb\\r\\x1b[31m"  # noqa: S101
+	print("logger self-check passed")  # noqa: T201

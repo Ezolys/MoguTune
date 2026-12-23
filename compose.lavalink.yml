@@ -13,7 +13,7 @@ services:
       # Server Settings - Conf
       SERVER_ADDRESS: ${SERVER_ADDRESS:-0.0.0.0}
       SERVER_PORT: ${SERVER_PORT:-2333}
-      LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:-youshallnotpass}
+      LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:?error}
 
       # LAVALINK_SERVER_NON_ALLOCATING_FRAME_BUFFER: false
       # LAVALINK_SERVER_BUFFER_DURATION_MS: 400
@@ -86,7 +86,7 @@ services:
     expose:
       - ${SERVER_PORT:-2333}
     ports:
-      - '${SERVER_PORT:-2333}:${SERVER_PORT:-2333}'
+      - '${LAVALINK_BIND_ADDRESS:-127.0.0.1}:${SERVER_PORT:-2333}:${SERVER_PORT:-2333}'
 
 volumes:
   lavalink-plugins:

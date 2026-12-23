@@ -1,4 +1,5 @@
 import json
+import re
 from functools import cache
 from importlib import resources
 from urllib.parse import ParseResult, parse_qs, urlencode, urlparse, urlunparse
@@ -31,12 +32,17 @@ def _normalize_url(url: str) -> str:
 	return url.strip().strip("<>")
 
 
+_LOCALE_NAME_RE = re.compile(r"[a-z]{2,3}(?:_[A-Z]{2})?")
+
+
 def _normalize_locale(locale: str | None) -> str:
 	if locale is None:
 		return DEFAULT_LOCALE
 	normalized_locale = locale.replace("-", "_")
 	if normalized_locale.startswith("ja"):
 		return "ja"
+	if not _LOCALE_NAME_RE.fullmatch(normalized_locale):
+		return DEFAULT_LOCALE
 	if not (LOCALES_DIR / f"{normalized_locale}.json").is_file():
 		return DEFAULT_LOCALE
 	return normalized_locale
@@ -189,3 +195,12 @@ def get_url_autocomplete_choice(url: str, locale: str | None) -> tuple[str, str]
 		return None
 
 	return label, value
+
+
+if __name__ == "__main__":
+	assert _normalize_locale("ja-JP") == "ja"  # noqa: S101
+	assert _normalize_locale("en-GB") == "en_GB"  # noqa: S101
+	assert _normalize_locale("../ja") == DEFAULT_LOCALE  # noqa: S101
+	assert _normalize_locale("/etc/passwd") == DEFAULT_LOCALE  # noqa: S101
+	assert _normalize_locale("../../x") == DEFAULT_LOCALE  # noqa: S101
+	print("url_query_labels self-check passed")  # noqa: T201

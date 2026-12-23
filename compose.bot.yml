@@ -5,7 +5,7 @@ services:
     build: ./
     restart: unless-stopped
     volumes:
-      - '.:/code/logs'
+      - './logs:/code/logs'
     environment:
       # Discord Bot Token [Required]
       TOKEN: ${TOKEN:?error}
@@ -24,7 +24,7 @@ services:
       # Lavalink v4 (Separate Server) [Required]
       LAVALINK_HOST: ${LAVALINK_HOST:?error}
       LAVALINK_PORT: ${LAVALINK_PORT:-2333}
-      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:-youshallnotpass}
+      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:?error}
       LAVALINK_SECURE: ${LAVALINK_SECURE:-false}
       LAVALINK_LABEL: ${LAVALINK_LABEL:-lavalink}
 

@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -140,7 +141,32 @@ def ensure_env() -> dict[str, str]:
 			raise RuntimeError(message)
 		write_env_value(ENV_PATH, "TOKEN", token)
 		env["TOKEN"] = token
+	return ensure_lavalink_password(env)
+
+
+def needs_new_lavalink_password(value: str | None) -> bool:
+	"""Lavalink パスワードが未設定または既定値かどうかを返す"""
+	normalized = (value or "").strip()
+	return not normalized or normalized == "youshallnotpass"
+
+
+def ensure_lavalink_password(env: dict[str, str]) -> dict[str, str]:
+	"""Lavalink パスワードが未設定・既定値ならランダム生成して .env に保存する"""
+	if needs_new_lavalink_password(env.get("LAVALINK_PASSWORD")):
+		password = secrets.token_urlsafe(24)
+		write_env_value(ENV_PATH, "LAVALINK_PASSWORD", password)
+		env["LAVALINK_PASSWORD"] = password
+		print("Lavalink のランダムパスワードを .env に生成しました")
 	return env
+
+
+def require_lavalink_password(env: dict[str, str]) -> str:
+	"""Lavalink パスワードを返す (未設定・既定値はエラー)"""
+	password = env.get("LAVALINK_PASSWORD", "").strip()
+	if needs_new_lavalink_password(password):
+		message = "LAVALINK_PASSWORD が設定されていません (.env に強力なパスワードを設定してください)"
+		raise RuntimeError(message)
+	return password
 
 
 def validate_mongo(env: dict[str, str]) -> None:
@@ -390,7 +416,7 @@ def write_lavalink_config(env: dict[str, str]) -> None:
 	text = patch_application_yml(
 		source,
 		port=_env_int(env, "LAVALINK_PORT", 2333),
-		password=env.get("LAVALINK_PASSWORD", "").strip() or "youshallnotpass",
+		password=require_lavalink_password(env),
 		client_id=env.get("PLUGINS_LAVASRC_SPOTIFY_CLIENT_ID", ""),
 		client_secret=env.get("PLUGINS_LAVASRC_SPOTIFY_CLIENT_SECRET", ""),
 	)
@@ -453,7 +479,7 @@ def start_lavalink(env: dict[str, str]) -> subprocess.Popen | None:
 		print(f"リモート Lavalink を使用: {host}:{port}")
 		return None
 	if port_open("127.0.0.1", port):
-		password = env.get("LAVALINK_PASSWORD", "").strip() or "youshallnotpass"
+		password = require_lavalink_password(env)
 		if is_lavalink(port, password):
 			print("既存の Lavalink を再利用します")
 			return None
@@ -489,7 +515,7 @@ def start_bot(env: dict[str, str], backend: str) -> subprocess.Popen:
 	local_lavalink = is_local_host(lavalink_host)
 	child_env["LAVALINK_HOST"] = "127.0.0.1" if local_lavalink else lavalink_host
 	child_env["LAVALINK_PORT"] = str(_env_int(env, "LAVALINK_PORT", 2333))
-	child_env["LAVALINK_PASSWORD"] = env.get("LAVALINK_PASSWORD", "").strip() or "youshallnotpass"
+	child_env["LAVALINK_PASSWORD"] = require_lavalink_password(env)
 	if local_lavalink:
 		child_env["LAVALINK_SECURE"] = "false"
 	if backend == "json":
@@ -610,6 +636,16 @@ def _self_check() -> None:
 	assert resolve_backend({}) == "json"  # noqa: S101
 	assert resolve_backend({"DB_URI": "mongodb://127.0.0.1:27017"}) == "mongo"  # noqa: S101
 	assert resolve_backend({"STORAGE_BACKEND": "json", "DB_URI": "mongodb://127.0.0.1:27017"}) == "json"  # noqa: S101
+	assert needs_new_lavalink_password("")  # noqa: S101
+	assert needs_new_lavalink_password("youshallnotpass")  # noqa: S101
+	assert not needs_new_lavalink_password("secret")  # noqa: S101
+	assert require_lavalink_password({"LAVALINK_PASSWORD": "secret"}) == "secret"  # noqa: S101
+	try:
+		require_lavalink_password({})
+	except RuntimeError:
+		pass
+	else:
+		raise AssertionError("empty password must raise")  # noqa: TRY003
 
 	sample = """server:
   port: 2333

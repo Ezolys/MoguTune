@@ -48,6 +48,7 @@ from mogutune.quiz.results import (
 )
 from mogutune.settings import guild_settings_manager
 from mogutune.sfx import SFX
+from mogutune.text_safety import escape_markdown
 from mogutune.track_adapter import (
 	TrackCollection,
 	is_youtube_music_track,
@@ -60,6 +61,7 @@ from mogutune.track_adapter import (
 	to_sono_tracks,
 	unpack_search,
 )
+from mogutune.url_utils import is_youtube_url
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
@@ -456,8 +458,8 @@ class QuizSession:
 		if track is not None:
 			text = ""
 			if track.isrc is not None:
-				text += f"ISRC: {track.isrc}\n"
-			text += f"Source: {track.author} via {track.source_name}"
+				text += f"ISRC: {escape_markdown(str(track.isrc))}\n"
+			text += f"Source: {escape_markdown(track.author)} via {escape_markdown(track.source_name)}"
 			if analysis is not None:
 				text += "\n" + t("msg.q.footer.analysis_done" if analysis else "msg.q.footer.analysis_pending")
 			panel.footer = text
@@ -494,7 +496,7 @@ class QuizSession:
 		for number, track in enumerate(self.q_tracks or [], 1):
 			if number > self.current_q_number:
 				break
-			title = self.format_track_title(track, max_length=80)
+			title = escape_markdown(self.format_track_title(track, max_length=80))
 			player_id = self.q_results.get(number)
 			if player_id is None:
 				who = t("msg.q.end.questions.nobody")
@@ -699,7 +701,7 @@ class QuizSession:
 						title=t("msg.q.playback_exception_skip.title"),
 						description=t(
 							"msg.q.playback_exception_skip.description",
-							self.format_track_title(track, with_author=True),
+							escape_markdown(self.format_track_title(track, with_author=True)),
 						),
 						icon="⚠️",
 					),
@@ -729,7 +731,7 @@ class QuizSession:
 		self._resolve_question_record("timed_out")
 		self.q_wait_seconds = 4
 
-		_title = self.format_track_title(track, with_author=True)
+		_title = escape_markdown(self.format_track_title(track, with_author=True))
 		_panel = self.set_track_artwork(
 			PanelTemplates.info(
 				title=t("msg.q.timeout.title"),
@@ -1012,7 +1014,7 @@ class QuizSession:
 		if track is None:
 			return None
 		uri = await resolve_youtube_url(track)
-		if not isinstance(uri, str) or not ("youtube.com/watch" in uri or "youtu.be/" in uri):
+		if not is_youtube_url(uri):
 			return None
 		status = await YTMostReplayedAPI.get_analysis_status([uri])
 		if not isinstance(status, dict):
@@ -1049,14 +1051,14 @@ class QuizSession:
 		if not target_tracks:
 			return []
 		resolved = await asyncio.gather(*(resolve_youtube_url(track) for track in target_tracks), return_exceptions=True)
-		return [url for url in resolved if isinstance(url, str) and ("youtube.com/watch" in url or "youtu.be/" in url)]
+		return [url for url in resolved if isinstance(url, str) and is_youtube_url(url)]
 
 	async def _get_chorus_position_or_none(self, track: SonoPlayable) -> int | None:
 		"""トラックのサビ再生位置を返す (取得不可・曲長超過は None)"""
 		url = await self.resolve_youtube_track_uri(track)
 		if url is None:
 			url = track.uri
-		if not isinstance(url, str) or ("youtube.com" not in url and "youtu.be" not in url):
+		if not is_youtube_url(url):
 			logger.debug("サビ位置取得対象外 (YouTube URL なし): uri=%s resolved=%s", track.uri, url)
 			return None
 		position = await YTMostReplayedAPI.get_chorus_info(url)
@@ -1211,11 +1213,17 @@ class QuizSession:
 		remaining = [track for track in self.q_original_tracks or [] if track.uri not in used_uris]
 		first_batch = True
 		while batch and self.playing:
+			if time.monotonic() >= deadline:
+				logger.warning("サビ位置取得の期限を超過したため曲選択を打ち切ります")
+				break
 			if not first_batch:
 				urls = await self._resolved_youtube_urls(batch)
 				YTMostReplayedAPI.start_analysis_prefetch(urls)
 				await self._wait_analysis_for_urls(urls, state, edit, deadline=deadline, update_ui=False)
 				if not self.playing:
+					break
+				if time.monotonic() >= deadline:
+					logger.warning("サビ位置取得の期限を超過したため曲選択を打ち切ります")
 					break
 			positions = await self._fetch_chorus_positions(batch)
 			for track in batch:
@@ -1321,6 +1329,7 @@ class QuizSession:
 			self.recruiting = True
 			# 主催者は自動で参加する
 			self.participants.add(owner_id)
+			self.roster.owner_id = owner_id
 			self.playback_mode = playback_mode if playback_mode == "chorus" else "intro"
 			self.start_after_analysis = self.playback_mode == "chorus"
 			self.started_at = datetime.datetime.now(tz=datetime.UTC)
@@ -1456,7 +1465,7 @@ class QuizSession:
 			)
 
 			# 表示するプレイリスト名のテキストを生成 (URLはプレイリストボタンで開く)
-			playlist_title = playlist_title_prefix + ": **" + tracks.name + "**"
+			playlist_title = playlist_title_prefix + ": **" + escape_markdown(tracks.name) + "**"
 			playlist_line = f"- {playlist_title}"
 			playlist_url = query if query.startswith(("http://", "https://")) else None
 
@@ -1564,8 +1573,9 @@ class QuizSession:
 			_poll_tasks.add(poll_task)
 			poll_task.add_done_callback(_poll_tasks.discard)
 
-			# 準備完了待ち (条件成立またはタイムアウトまで。サビ解析が進行中の間はタイムアウトを無効化する)
+			# 準備完了待ち (条件成立またはタイムアウトまで。サビ解析が進行中の間は絶対期限まで待機を延長する)
 			self.READY.clear()
+			ready_deadline = time.monotonic() + self.READY_TIMEOUT_SECONDS + self.CHORUS_ANALYSIS_TIMEOUT_SECONDS
 			while True:
 				try:
 					await asyncio.wait_for(self.READY.wait(), timeout=self.READY_TIMEOUT_SECONDS)
@@ -1573,9 +1583,10 @@ class QuizSession:
 				except TimeoutError:
 					if not self.playing:
 						break
-					# サビ解析が進行中の間は待機を延長する
-					if self._analysis_in_progress():
+					# サビ解析が進行中の間は絶対期限まで待機を延長する
+					if self._analysis_in_progress() and time.monotonic() < ready_deadline:
 						continue
+					self.analysis_state = "failed"
 					try:
 						await start_msg.delete()
 					except discord.errors.NotFound:
@@ -2111,6 +2122,11 @@ class QuizSession:
 	async def answer(self, user_id: int, answer: str) -> SonoPlayable | None:
 		"""解答する"""
 		logger.debug(f"解答判定: {user_id} - {answer}")
+		if self.ANSWERED.is_set() or self.q_resolved or self.answering_player is None or self.answering_player.id != user_id:
+			logger.debug("解答できない状態または解答者以外のため拒否: %s", user_id)
+			return None
+		# 二重送信を防ぐため、await より前に解答済みとしてロックする
+		self.ANSWERED.set()
 		# 背後で SFX.A が鳴っている場合に備え、解答確定後は SFX終了時の問題曲復帰を無効化する
 		self.restore_track_after_sfx = False
 		if self.pl is None:
@@ -2121,6 +2137,9 @@ class QuizSession:
 		target = self.answer_target_track if self.answer_target_track is not None else self.pl.current
 		if target is None:
 			logger.warning("解答対象のトラックが見つかりません: %s", user_id)
+			return None
+		if target.uri is None:
+			logger.warning("解答対象のトラックに URI がありません: %s", user_id)
 			return None
 
 		if not self.roster.is_joined(user_id):

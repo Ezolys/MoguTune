@@ -109,7 +109,7 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		except Exception:
 			text_channel_id = None
 
-		# サーバー内で既にクイズが開始されているかチェック
+		# サーバー内で既にクイズが開始・準備中かチェック
 		session = quiz_session_manager.get_session(guild.id)
 		if session:
 			await safe_edit(
@@ -119,12 +119,18 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 				),
 			)
 			return
+		if quiz_session_manager.get_pending_owner(guild.id) is not None:
+			await safe_edit(msg, view=panel_view(PanelTemplates.error(description=t("cmd.start.already_preparing"))))
+			return
 
-		# セッション数制限チェック
+		# セッション数制限チェック (準備中のセッションも含めて数える)
 		max_sessions = int(getenv("MAX_SESSIONS", "0"))
-		if max_sessions > 0 and len(quiz_session_manager.sessions) >= max_sessions:
+		if max_sessions > 0 and len(quiz_session_manager.sessions) + len(quiz_session_manager.pending_owners) >= max_sessions:
 			await safe_edit(msg, view=panel_view(PanelTemplates.error(description=t("cmd.start.limit_reached"))))
 			return
+
+		# ここからセッション作成まで await を挟むため、先に準備中として予約する
+		quiz_session_manager.set_pending_owner(guild.id, user.id)
 
 		# 事前権限チェック（不足があれば詳細メッセージで中断）
 		try:
@@ -250,7 +256,14 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		)
 
 		# クイズセッションを新規作成
-		session = quiz_session_manager.create_session(guild.id, voice_channel.id, player, query, text_channel_id=text_channel_id)
+		session = quiz_session_manager.create_session(
+			guild.id,
+			voice_channel.id,
+			player,
+			query,
+			text_channel_id=text_channel_id,
+			owner_id=user.id,
+		)
 		bot_id = client.user.id if client.user else 0
 		# VCに参加しているユーザーをプレイヤーとして追加する
 		for u in voice_channel.voice_states:  # .members を使うと正しくメンバー一覧を取得できない
@@ -282,8 +295,9 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		if isinstance(play_result, str):
 			await safe_edit(msg, view=panel_view(PanelTemplates.internal_error(error_code=play_result)))
 
-		# クイズセッションを終了する
-		await quiz_session_manager.end_session(session.guild_id)
+		# クイズセッションを終了する (別セッションに置き換わっている場合は終了しない)
+		if quiz_session_manager.get_session(session.guild_id) is session:
+			await quiz_session_manager.end_session(session.guild_id)
 
 		# ボイスチャンネルから切断できていない場合は念の為切断する
 		if voice_channel is not None:
@@ -309,3 +323,5 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 				await safe_send(inter.channel, view=panel_view(PanelTemplates.internal_error(error_code=err_code)))
 		except Exception:
 			logger.exception("Internal Error Message Send Failed")
+	finally:
+		quiz_session_manager.clear_pending_owner(guild.id, user.id)

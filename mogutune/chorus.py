@@ -5,6 +5,8 @@ from typing import Any, ClassVar
 
 from httpx2 import AsyncClient
 
+from mogutune.url_utils import is_youtube_url
+
 logger = logging.getLogger(__name__)
 
 # 先読みタスクの参照保持 (GC による中断を防ぐ)
@@ -18,6 +20,9 @@ class YTMostReplayedAPI:
 	@classmethod
 	async def get_chorus_info(cls, youtube_url: str) -> int | None:
 		"""Backend API からサビ部分のデータを取得して、サビ開始2秒前の再生位置 (ミリ秒) を返す"""
+		if not is_youtube_url(youtube_url):
+			logger.warning("Backend API /chorus: 許可されていない URL のため送信を中止: %s", youtube_url)
+			return None
 		logger.debug("Backend API 情報取得")
 		try:
 			res = await cls.cl.get(
@@ -47,6 +52,9 @@ class YTMostReplayedAPI:
 	@classmethod
 	async def request_analysis(cls, youtube_url: str) -> None:
 		"""バックエンドへサビ解析を依頼する (結果は使わない)"""
+		if not is_youtube_url(youtube_url):
+			logger.warning("Backend API /structure: 許可されていない URL のため送信を中止: %s", youtube_url)
+			return
 		try:
 			await cls.cl.get(
 				cls._API_URL + "structure",
@@ -142,11 +150,14 @@ class YTMostReplayedAPI:
 	@classmethod
 	async def get_analysis_status(cls, urls: list[str], *, timeout_seconds: float = 2) -> dict | None:
 		"""サビ解析の完了状況を取得する (失敗時は None)"""
+		valid_urls = [url for url in urls if is_youtube_url(url)]
+		if not valid_urls:
+			return None
 		logger.debug("サビ解析ステータス取得")
 		try:
 			res = await cls.cl.post(
 				cls._API_URL + "analysis/status",
-				json={"urls": urls},
+				json={"urls": valid_urls},
 				headers={"Secret": getenv("BACKEND_API_SECRET", "")},
 				timeout=timeout_seconds,
 			)

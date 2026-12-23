@@ -22,6 +22,7 @@ from mogutune.quiz.feedback import (
 from mogutune.quiz.manager import quiz_session_manager
 from mogutune.quiz.session import QuizSession
 from mogutune.sfx import SFX
+from mogutune.text_safety import escape_markdown
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
@@ -59,7 +60,7 @@ async def _try_advance_resolved(session: QuizSession, interaction: discord.Inter
 				delete_after=3,
 			)
 			return True
-		vote_progression.vote(Action.NEXT, user_id)
+		vote_progression.vote(Action.NEXT, user_id, session.roster)
 		players = len(session.roster.players)
 		if not vote_progression.should_advance(Action.NEXT, players):
 			votes = vote_progression.votes(Action.NEXT)
@@ -580,7 +581,7 @@ class QuizNextQButtonView(discord.ui.DesignerView):
 					delete_after=3,
 				)
 				return
-			vote_progression.vote(Action.NEXT, interaction.user.id)
+			vote_progression.vote(Action.NEXT, interaction.user.id, self.session.roster)
 			players = len(self.session.roster.players)
 			votes = vote_progression.votes(Action.NEXT)
 			self.next_q_button.label = (
@@ -681,9 +682,20 @@ class QuizAnswerSelectView(discord.ui.DesignerView):
 			return
 
 		# クリックしたユーザーが解答者ではない場合はエラーメッセージを返す
-		if self.session.answering_player is not None and self.session.answering_player.id != interaction.user.id:
+		if self.session.answering_player is None or self.session.answering_player.id != interaction.user.id:
 			_ = await interaction.response.send_message(
 				view=panel_view(PanelTemplates.error(description=t("view.q.answer_select.do_not_have_permission.description"))),
+				ephemeral=True,
+				delete_after=3,
+			)
+			return
+
+		# 既に解答済み・問題確定済みの場合は二重受理しない
+		if self.session.q_resolved or self.session.ANSWERED.is_set():
+			_ = await interaction.response.send_message(
+				view=panel_view(
+					PanelTemplates.warning(description=t("view.q.answer_button.cannot_answered")),
+				),
 				ephemeral=True,
 				delete_after=3,
 			)
@@ -703,7 +715,7 @@ class QuizAnswerSelectView(discord.ui.DesignerView):
 		# FIXME: 解答判定時に問題があった場合も None が返ってきて不正解判定になるので、問題があった場合は別の処理を行うようにする
 		if result is None:
 			_track = self.session.get_track_from_uri(interaction.data["values"][0])
-			_title = self.session.format_track_title(_track)
+			_title = escape_markdown(self.session.format_track_title(_track))
 			# 不正解を q_msg に表示する (全員に見える)
 			self.session._set_q_msg_state(  # noqa: SLF001
 				PanelTemplates.error(
@@ -718,7 +730,7 @@ class QuizAnswerSelectView(discord.ui.DesignerView):
 		# 正解
 		else:
 			_track = result
-			_title = self.session.format_track_title(_track, with_author=True)
+			_title = escape_markdown(self.session.format_track_title(_track, with_author=True))
 			_panel = self.session.set_track_artwork(
 				PanelTemplates.success(
 					title=t("view.q.answer_select.correct.title"),
@@ -946,7 +958,7 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 					delete_after=3,
 				)
 				return
-			vote_progression.vote(Action.SKIP, interaction.user.id)
+			vote_progression.vote(Action.SKIP, interaction.user.id, self.session.roster)
 			players = len(self.session.roster.players)
 			votes = vote_progression.votes(Action.SKIP)
 			self.skip_button.label = t("view.q.skip_button.label") + f" ({votes}/{players})"
@@ -999,7 +1011,7 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 
 		# トラックを取得
 		_track = pl_current
-		_title = self.session.format_track_title(_track, with_author=True)
+		_title = escape_markdown(self.session.format_track_title(_track, with_author=True))
 		_panel = self.session.set_track_artwork(
 			PanelTemplates.info(
 				title=t("msg.q.skip.title"),

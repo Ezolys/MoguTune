@@ -156,8 +156,9 @@ class QuizCommands(discord.Cog):
 
 		session = quiz_session_manager.get_session(ctx.guild.id)
 		if session:
-			# 実行者がクイズの主催者かチェック
-			if session.owner is not None and session.owner.id != ctx.user.id:
+			# 実行者がクイズの主催者かチェック (owner 未設定の準備中でも fail-closed にする)
+			owner_id = session.owner.id if session.owner is not None else session.roster.owner_id
+			if owner_id != ctx.user.id:
 				await ctx.respond(
 					view=panel_view(
 						PanelTemplates.error(
@@ -177,6 +178,18 @@ class QuizCommands(discord.Cog):
 			# セッションはないがVCに残留接続がある場合は救済切断する (準備失敗時の居座り対策)
 			voice_client = ctx.guild.voice_client
 			if voice_client is not None:
+				pending_owner = quiz_session_manager.get_pending_owner(ctx.guild.id)
+				guild_permissions = getattr(ctx.user, "guild_permissions", None)
+				if pending_owner != ctx.user.id and not (guild_permissions is not None and guild_permissions.manage_guild):
+					await ctx.respond(
+						view=panel_view(
+							PanelTemplates.error(
+								description=t("cmd.end.do_not_have_permission"),
+							)
+						),
+						ephemeral=True,
+					)
+					return
 				try:
 					await voice_client.disconnect()
 				except Exception:

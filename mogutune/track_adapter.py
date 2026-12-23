@@ -3,7 +3,6 @@
 import asyncio
 import logging
 from dataclasses import dataclass
-from urllib.parse import parse_qs, urlparse
 
 import sonolink
 from mogutune_core.models import Track as CoreTrack
@@ -13,31 +12,9 @@ from sonolink.models import SearchResult
 
 from mogutune.chorus import YTMostReplayedAPI
 from mogutune.client import client
+from mogutune.url_utils import youtube_video_id_from_url
 
 logger = logging.getLogger(__name__)
-
-
-def youtube_video_id_from_url(url: str | None) -> str | None:
-	"""YouTube URL から動画IDを抽出する (YouTube 以外・不正値は None)"""
-	if not isinstance(url, str) or not url:
-		return None
-	_parsed = urlparse(url if "://" in url else f"https://{url.lstrip('/')}")
-	_host = (_parsed.hostname or "").lower()
-	for _prefix in ("www.", "m.", "music."):
-		_host = _host.removeprefix(_prefix)
-	if _host == "youtu.be":
-		_candidate = _parsed.path.lstrip("/").split("/", 1)[0]
-	elif _host in {"youtube.com", "youtube-nocookie.com"}:
-		if _parsed.path == "/watch":
-			_candidate = (parse_qs(_parsed.query).get("v") or [None])[0]
-		elif _parsed.path.startswith(("/shorts/", "/embed/", "/live/")):
-			_path_parts = _parsed.path.split("/")[2:]
-			_candidate = _path_parts[0] if _path_parts else None
-		else:
-			_candidate = None
-	else:
-		return None
-	return _candidate if isinstance(_candidate, str) and _candidate else None
 
 
 @dataclass

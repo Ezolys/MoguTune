@@ -11,6 +11,7 @@ from sonolink.models import Playable as SonoPlayable
 
 from mogutune.storage import storage
 from mogutune.track_adapter import resolve_youtube_url
+from mogutune.url_utils import is_allowed_lufs_url
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
@@ -75,6 +76,17 @@ def _cache_negative(uri: str) -> None:
 		_neg_lru.pop(next(iter(_neg_lru)))
 
 
+def _is_negative_cached(uri: str) -> bool:
+	"""未期限切れのネガティブキャッシュがあるかどうか (期限切れは削除する)"""
+	expiry = _neg_lru.get(uri)
+	if expiry is None:
+		return False
+	if time.monotonic() < expiry:
+		return True
+	del _neg_lru[uri]
+	return False
+
+
 async def _storage_lufs(uri: str) -> float | None:
 	"""ストレージ (loudness_cache) から LUFS を読み込む (失敗・不在は None)"""
 	try:
@@ -94,6 +106,9 @@ async def _storage_save(uri: str, lufs: float) -> None:
 
 async def _api_lufs(uri: str) -> float | None:
 	"""外部解析 API から LUFS を取得する (失敗・未設定は None)"""
+	if not is_allowed_lufs_url(uri):
+		logger.debug("LUFS 解析 API の対象外 URL のため送信を中止: %s", uri)
+		return None
 	for attempt in range(2):
 		try:
 			async with _api_semaphore:
@@ -145,11 +160,8 @@ async def _lufs_for(uri: str) -> float | None:
 	"""LUFS を取得する (LRU → ネガ → 進行中/新規解析タスク。タイムアウトしても解析はバックグラウンドで継続する)"""
 	if uri in _lru:
 		return _lru[uri]
-	expiry = _neg_lru.get(uri)
-	if expiry is not None:
-		if time.monotonic() < expiry:
-			return None
-		del _neg_lru[uri]
+	if _is_negative_cached(uri):
+		return None
 	try:
 		return await asyncio.wait_for(asyncio.shield(_get_or_start_task(uri)), TIMEOUT_S)
 	except TimeoutError:
@@ -160,9 +172,8 @@ async def _analysis_url(track: SonoPlayable) -> str | None:
 	"""解析 API に渡す URL を返す (Spotify 起源トラックは YouTube URL に解決、失敗は None)"""
 	if track.uri is None:
 		return None
-	if track.source_name == "spotify":
-		return await resolve_youtube_url(track)
-	return track.uri
+	url = await resolve_youtube_url(track) if track.source_name == "spotify" else track.uri
+	return url if is_allowed_lufs_url(url) else None
 
 
 async def resolve_volume(track: SonoPlayable, base: int) -> int:
@@ -192,8 +203,8 @@ async def prefetch(
 		return
 	# 解析 URL を並列解決 (Spotify 起源は Lavalink 検索。再解決は node キャッシュで高速)
 	urls = [url for url in await asyncio.gather(*(_analysis_url(track) for track in tracks)) if url is not None]
-	# 解析タスクを起動 (進行中のものは共有。キャッシュ済みは対象外)
-	tasks = [_get_or_start_task(url) for url in dict.fromkeys(urls) if url not in _lru]
+	# 解析タスクを起動 (進行中のものは共有。キャッシュ済み・ネガティブキャッシュ中は対象外)
+	tasks = [_get_or_start_task(url) for url in dict.fromkeys(urls) if url not in _lru and not _is_negative_cached(url)]
 	total = len(tasks)
 	if total == 0:
 		return

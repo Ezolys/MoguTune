@@ -4,6 +4,7 @@
 
 import logging
 import math
+import time
 from dataclasses import dataclass
 
 import discord
@@ -11,15 +12,21 @@ from pycord.localizer import t
 
 from mogutune.chorus import YTMostReplayedAPI
 from mogutune.components import Panel, PanelTemplates, panel_container, panel_view
+from mogutune.text_safety import escape_markdown
 
 logger = logging.getLogger(__name__)
 
+FEEDBACK_COOLDOWN_SECONDS = 30.0
+"""同一ユーザーのフィードバック送信間隔 (秒)"""
+_FEEDBACK_RATE_MAP_MAX = 1024
 FEEDBACK_DIRECT_MAX = 25
 """モーダル内のドロップダウンに直接表示できる最大問題数 (Discord の Select 上限)"""
 FEEDBACK_PAGE_SIZE = 25
 """問題選択ビューの1ページあたりの問題数"""
 _OPTION_LABEL_MAX_LENGTH = 100
 """SelectOption のラベル最大文字数"""
+_last_feedback_at: dict[int, float] = {}
+"""ユーザーID → 最後にフィードバックを送信した時刻 (time.monotonic)"""
 
 
 @dataclass(frozen=True)
@@ -107,7 +114,11 @@ class QuizFeedbackModal(discord.ui.DesignerModal):
 			self.add_item(discord.ui.Label(t("view.q.feedback.question.label"), self.question_select))
 		else:
 			self.question_select = None
-			target = t("view.q.feedback.target_line", str(selected_track.number), selected_track.display_title)
+			target = t(
+				"view.q.feedback.target_line",
+				str(selected_track.number),
+				escape_markdown(selected_track.display_title),
+			)
 			self.add_item(discord.ui.TextDisplay(f"{target}\n{t('view.q.feedback.privacy_notice')}"))
 
 		self.report_type = discord.ui.RadioGroup(
@@ -129,7 +140,7 @@ class QuizFeedbackModal(discord.ui.DesignerModal):
 		)
 		self.add_item(discord.ui.Label(t("view.q.feedback.details.label"), self.details))
 
-	async def callback(self, interaction: discord.Interaction) -> None:
+	async def callback(self, interaction: discord.Interaction) -> None:  # noqa: PLR0911
 		try:
 			track = self.selected_track
 			if track is None:
@@ -160,6 +171,17 @@ class QuizFeedbackModal(discord.ui.DesignerModal):
 			if user is None:
 				await _send_error(interaction, t("view.q.feedback.failed"))
 				return
+
+			now = time.monotonic()
+			last = _last_feedback_at.get(user.id)
+			if last is not None and now - last < FEEDBACK_COOLDOWN_SECONDS:
+				await _send_error(interaction, t("view.q.feedback.cooldown"))
+				return
+			if len(_last_feedback_at) > _FEEDBACK_RATE_MAP_MAX:
+				for uid, ts in list(_last_feedback_at.items()):
+					if now - ts >= FEEDBACK_COOLDOWN_SECONDS:
+						del _last_feedback_at[uid]
+			_last_feedback_at[user.id] = now
 
 			payload = {
 				"type": report_type,

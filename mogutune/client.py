@@ -45,7 +45,7 @@ class Bot(commands.Bot):
 		"""環境変数からLavalinkのノード情報を読み込んで登録する (接続は on_connect で行う)"""
 		host = getenv("LAVALINK_HOST", "localhost")
 		port = int(getenv("LAVALINK_PORT", "2333"))
-		password = getenv("LAVALINK_PASSWORD", "youshallnotpass")
+		password = getenv("LAVALINK_PASSWORD", "")
 		secure = getenv("LAVALINK_SECURE", "false").lower() == "true"
 		label = getenv("LAVALINK_LABEL", host)
 
@@ -99,7 +99,7 @@ class Bot(commands.Bot):
 intents = discord.Intents.default()
 intents.guilds = True
 intents.voice_states = True
-client = Bot(intents=intents)
+client = Bot(intents=intents, allowed_mentions=discord.AllowedMentions.none())
 if getenv("DEBUG", "false").lower() == "true":
 	logger.info("デバッグモード有効")
 	debug_guild_ids_raw = getenv("DEBUG_GUILD_ID", "")

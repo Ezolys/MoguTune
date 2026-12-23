@@ -3,7 +3,7 @@ services:
     build: ./
     restart: unless-stopped
     volumes:
-      - '.:/code/logs'
+      - './logs:/code/logs'
     environment:
       # Discord Bot Token [Required]
       TOKEN: ${TOKEN:?error}
@@ -22,7 +22,7 @@ services:
       # Lavalink v4 (LavaSrc Plugin Installation Recommended) [Required]
       LAVALINK_HOST: ${LAVALINK_HOST:-lavalink}
       LAVALINK_PORT: ${LAVALINK_PORT:-2333}
-      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:-youshallnotpass}
+      LAVALINK_PASSWORD: ${LAVALINK_SERVER_PASSWORD:?error}
       LAVALINK_SECURE: ${LAVALINK_SECURE:-false}
       LAVALINK_LABEL: ${LAVALINK_LABEL:-lavalink}
 
@@ -66,7 +66,7 @@ services:
       # Server Settings - Conf
       SERVER_ADDRESS: ${SERVER_ADDRESS:-0.0.0.0}
       SERVER_PORT: ${SERVER_PORT:-2333}
-      LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:-youshallnotpass}
+      LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:?error}
 
       # LAVALINK_SERVER_NON_ALLOCATING_FRAME_BUFFER: false
       # LAVALINK_SERVER_BUFFER_DURATION_MS: 400
@@ -138,8 +138,6 @@ services:
       - './sfx:/opt/Lavalink/sfx:ro'
     expose:
       - ${SERVER_PORT:-2333}
-    ports:
-      - '${SERVER_PORT:-2333}:${SERVER_PORT:-2333}'
 
 volumes:
   lavalink-plugins:
