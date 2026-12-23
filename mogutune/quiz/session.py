@@ -48,7 +48,7 @@ from mogutune.quiz.results import (
 )
 from mogutune.settings import guild_settings_manager
 from mogutune.sfx import SFX
-from mogutune.text_safety import escape_markdown
+from mogutune.text_safety import escape_inline_code, escape_markdown
 from mogutune.track_adapter import (
 	TrackCollection,
 	is_youtube_music_track,
@@ -475,7 +475,7 @@ class QuizSession:
 		for number, track in enumerate(self.q_tracks or [], 1):
 			if number > self.current_q_number:
 				break
-			title = escape_markdown(self.format_track_title(track, max_length=80))
+			title = escape_inline_code(self.format_track_title(track, max_length=80))
 			player_id = self.q_results.get(number)
 			if player_id is None:
 				who = t("msg.q.end.questions.nobody")
