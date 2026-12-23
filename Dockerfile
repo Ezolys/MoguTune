@@ -19,5 +19,6 @@ COPY mogutune/storage/*.py /code/mogutune/storage/
 COPY mogutune/cogs/commands/*.py /code/mogutune/cogs/commands/
 COPY mogutune/quiz/*.py /code/mogutune/quiz/
 COPY pyproject.toml /code/
+COPY THIRD_PARTY_NOTICES.md /code/
 
 CMD ["python", "/code/main.py"]

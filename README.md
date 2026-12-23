@@ -460,3 +460,5 @@ JSONモードの注意点:
 [MIT License](LICENSE)
 
 Copyright (C) 2026 Milkeyyy
+
+サードパーティのライセンス・権利表記は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。
