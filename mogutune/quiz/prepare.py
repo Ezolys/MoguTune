@@ -26,6 +26,21 @@ logger.setLevel(logging.DEBUG)
 PLAYBACK_MODES = ("intro", "chorus")
 """出題時の再生モード (intro: 曲の先頭から / chorus: サビから)"""
 
+PLAYLIST_TRACK_LIMIT_DEFAULT = 500
+"""プレイリスト曲数の既定上限 (無制限にすると解析・検索の資源を浪費するため既定で制限する)"""
+
+
+def _playlist_track_limit(guild_id: int) -> int | None:
+	"""ギルドのプレイリスト曲数上限を返す (無制限ギルドは None)"""
+	_unlimited = getenv("PLAYLIST_UNLIMITED_GUILD_IDS", "")
+	if str(guild_id) in {part.strip() for part in _unlimited.split(",") if part.strip()}:
+		return None
+	try:
+		limit = int(getenv("PLAYLIST_TRACK_LIMIT", str(PLAYLIST_TRACK_LIMIT_DEFAULT)))
+	except ValueError:
+		limit = PLAYLIST_TRACK_LIMIT_DEFAULT
+	return limit if limit > 0 else None
+
 
 async def _leave_vc(guild: discord.Guild) -> bool:
 	"""VCに残留接続があれば切断する (失敗時はログのみ残す)。切断したら True を返す"""
@@ -249,8 +264,16 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 			await safe_edit(msg, view=panel_view(PanelTemplates.error(description=t("cmd.play.not_a_playlist_url"))))
 			return
 
+		# プレイリスト曲数の上限を適用する (無制限ギルドを除き、資源消費を曲数上限で bound する)
+		playlist_tracks = playlist_result.tracks
+		truncated_notice: str | None = None
+		track_limit = _playlist_track_limit(guild.id)
+		if track_limit is not None and len(playlist_tracks) > track_limit:
+			playlist_tracks = playlist_tracks[:track_limit]
+			truncated_notice = t("msg.q.init.playlist_truncated", track_limit)
+
 		tracks = TrackCollection(
-			tracks=playlist_result.tracks,
+			tracks=playlist_tracks,
 			name=playlist_result.name,
 			plugin_info=playlist_result.extras,
 			artwork=playlist_result.artwork or (playlist_result.tracks[0].artwork if playlist_result.tracks else None),
@@ -281,12 +304,15 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 			await session.add_player(u)
 
 		# クイズ準備完了メッセージ送信
+		complete_description = t("cmd.play.preparing_complete.description", voice_channel.mention)
+		if truncated_notice is not None:
+			complete_description = f"{complete_description}\n{truncated_notice}"
 		await safe_edit(
 			msg,
 			view=panel_view(
 				PanelTemplates.info(
 					title=t("cmd.play.preparing_complete.title"),
-					description=t("cmd.play.preparing_complete.description", voice_channel.mention),
+					description=complete_description,
 					icon="☑️",
 				)
 			),
@@ -330,3 +356,19 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		# 自分が取得した予約のみを解放する (拒否された重複呼び出しが他の予約を壊さないように)
 		if pending_token is not None:
 			quiz_session_manager.clear_pending_owner(guild.id, pending_token)
+
+
+if __name__ == "__main__":
+	# プレイリスト曲数上限の自己チェック
+	import os
+
+	os.environ["PLAYLIST_UNLIMITED_GUILD_IDS"] = " 111 , 222"
+	os.environ["PLAYLIST_TRACK_LIMIT"] = "500"
+	assert _playlist_track_limit(111) is None  # noqa: S101
+	assert _playlist_track_limit(222) is None  # noqa: S101
+	assert _playlist_track_limit(333) == PLAYLIST_TRACK_LIMIT_DEFAULT  # noqa: S101
+	os.environ["PLAYLIST_TRACK_LIMIT"] = "abc"
+	assert _playlist_track_limit(333) == PLAYLIST_TRACK_LIMIT_DEFAULT  # noqa: S101
+	os.environ["PLAYLIST_TRACK_LIMIT"] = "0"
+	assert _playlist_track_limit(333) is None  # noqa: S101
+	print("prepare self-check passed")  # noqa: T201

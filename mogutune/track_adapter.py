@@ -53,17 +53,14 @@ def to_core_tracks(tracks: list[SonoPlayable]) -> list[CoreTrack]:
 	return [to_core_track(t) for t in tracks]
 
 
-def to_sono_track(core_track: CoreTrack, source_tracks: list[SonoPlayable]) -> SonoPlayable | None:
-	"""core.Track を URI で元の sonolink.Playable へ引き戻す (見つからない場合は None)"""
-	for track in source_tracks:
-		if track.uri is not None and track.uri == core_track.uri:
-			return track
-	return None
-
-
 def to_sono_tracks(core_tracks: list[CoreTrack], source_tracks: list[SonoPlayable]) -> list[SonoPlayable]:
 	"""core.Track の一覧を URI で元の sonolink.Playable の一覧へ引き戻す"""
-	return [t for t in (to_sono_track(c, source_tracks) for c in core_tracks) if t is not None]
+	# URI → Playable の索引で O(N²) の全件走査を避ける (大規模プレイリストでイベントループを塞がないため)
+	by_uri: dict[str, SonoPlayable] = {}
+	for track in source_tracks:
+		if track.uri is not None and track.uri not in by_uri:
+			by_uri[track.uri] = track
+	return [t for t in (by_uri.get(c.uri) for c in core_tracks) if t is not None]
 
 
 def unpack_search(result: SearchResult) -> SonoPlayable | list[SonoPlayable] | SonoPlaylist | None:
@@ -241,6 +238,8 @@ async def resolve_youtube_video_id(track: SonoPlayable) -> str | None:
 
 
 if __name__ == "__main__":
+	from types import SimpleNamespace
+
 	assert _lava_src_search_queries("JPSR09915082", "ヒトリノ夜", "ポルノグラフィティ") == [  # noqa: S101
 		('"JPSR09915082"', True),
 		("ヒトリノ夜 ポルノグラフィティ", False),
@@ -250,4 +249,12 @@ if __name__ == "__main__":
 		("ヒトリノ夜", False),
 	]
 	assert _lava_src_search_queries(None, "タイトル", None) == [("タイトル", False)]  # noqa: S101
-	print("track_adapter search query self-check passed")  # noqa: T201
+	# to_sono_tracks の URI 引き戻し (重複 URI は最初のものを優先、未対応は除外)
+	_sources = [SimpleNamespace(uri="u1"), SimpleNamespace(uri="u2"), SimpleNamespace(uri="u1")]
+	_cores = [
+		CoreTrack(uri="u2", title="t", author="a", source="s"),
+		CoreTrack(uri="u1", title="t", author="a", source="s"),
+		CoreTrack(uri="missing", title="t", author="a", source="s"),
+	]
+	assert [t.uri for t in to_sono_tracks(_cores, _sources)] == ["u2", "u1"]  # noqa: S101
+	print("track_adapter self-check passed")  # noqa: T201
