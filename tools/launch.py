@@ -8,6 +8,7 @@ import argparse
 import ctypes
 import getpass
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -24,7 +25,12 @@ import urllib.request
 import zipfile
 from ctypes import wintypes
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+	import http.client
+	from io import BufferedWriter
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_DIR = ROOT / "runtime"
@@ -39,6 +45,17 @@ LAVALINK_VERSION = "4.2.2"
 LAVALINK_JAR_URL = f"https://github.com/lavalink-devs/Lavalink/releases/download/{LAVALINK_VERSION}/Lavalink.jar"
 ADOPTIUM_API_URL = "https://api.adoptium.net/v3/assets/latest/17/hotspot?architecture=x64&image_type=jre&os=windows&vendor=eclipse"
 USER_AGENT = "MoguTune-Launcher"
+
+MAX_JSON_BYTES = 10 * 1024 * 1024
+"""JSON レスポンスの上限 (バイト)。異常な応答によるメモリ枯渇を防ぐ"""
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+"""ダウンロードの合計上限 (バイト)。JRE / Lavalink の実サイズを大きく上回る値"""
+DOWNLOAD_TIMEOUT_SECONDS = 600
+"""1ダウンロードあたりの制限時間 (秒)"""
+MAX_ZIP_MEMBERS = 20000
+"""ZIP のエントリ数上限"""
+MAX_ZIP_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024
+"""ZIP の展開後合計サイズ上限"""
 
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
@@ -247,10 +264,14 @@ def find_java() -> list[str] | None:
 
 
 def fetch_json(url: str) -> Any:
-	"""JSON を取得する"""
+	"""JSON を取得する (応答サイズに上限を設ける)"""
 	request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
 	with urllib.request.urlopen(request, timeout=30) as response:
-		return json.loads(response.read().decode("utf-8"))
+		data = response.read(MAX_JSON_BYTES + 1)
+	if len(data) > MAX_JSON_BYTES:
+		message = f"レスポンスが大きすぎます: {url}"
+		raise RuntimeError(message)
+	return json.loads(data.decode("utf-8"))
 
 
 def sha256_file(path: Path) -> str:
@@ -268,6 +289,24 @@ def _print_progress(label: str, done: int, total: int | None) -> None:
 		print(f"\r  {label}: {percent:5.1f}% ({done / 1e6:.1f}/{total / 1e6:.1f} MB)", end="", flush=True)
 	else:
 		print(f"\r  {label}: {done / 1e6:.1f} MB", end="", flush=True)
+
+
+def _copy_response_to_file(response: http.client.HTTPResponse, file: BufferedWriter, *, label: str, done: int, total: int | None) -> int:
+	"""レスポンスを .part ファイルへコピーする (サイズ・時間上限つき)。書き込み後の合計バイト数を返す"""
+	deadline = time.monotonic() + DOWNLOAD_TIMEOUT_SECONDS
+	while True:
+		chunk = response.read(1024 * 1024)
+		if not chunk:
+			return done
+		done += len(chunk)
+		if done > MAX_DOWNLOAD_BYTES:
+			message = f"{label} のダウンロードサイズが上限 ({MAX_DOWNLOAD_BYTES / 1e6:.0f} MB) を超えました"
+			raise RuntimeError(message)
+		if time.monotonic() > deadline:
+			message = f"{label} のダウンロードが制限時間 ({DOWNLOAD_TIMEOUT_SECONDS} 秒) を超えました"
+			raise RuntimeError(message)
+		file.write(chunk)
+		_print_progress(label, done, total)
 
 
 def download(url: str, dest: Path, *, label: str, checksum: str | None = None) -> None:
@@ -297,16 +336,17 @@ def download(url: str, dest: Path, *, label: str, checksum: str | None = None) -
 			offset = 0
 		total_header = response.headers.get("Content-Length")
 		total = offset + int(total_header) if total_header and total_header.isdigit() else None
+		if total is not None and total > MAX_DOWNLOAD_BYTES:
+			message = f"{label} のダウンロードサイズが上限を超えています"
+			raise RuntimeError(message)
 		mode = "ab" if offset else "wb"
-		done = offset
-		with part.open(mode) as file:
-			while True:
-				chunk = response.read(1024 * 1024)
-				if not chunk:
-					break
-				file.write(chunk)
-				done += len(chunk)
-				_print_progress(label, done, total)
+		try:
+			with part.open(mode) as file:
+				_copy_response_to_file(response, file, label=label, done=offset, total=total)
+		except Exception:
+			# 中断した .part を残さない (次回起動時に空き容量を圧迫しない)
+			part.unlink(missing_ok=True)
+			raise
 	if total is not None:
 		print()
 	part.replace(dest)
@@ -318,10 +358,21 @@ def download(url: str, dest: Path, *, label: str, checksum: str | None = None) -
 		print(f"  {label}: 完了")
 
 
+def validate_zip_members(members: list) -> None:
+	"""ZIP のエントリ数・展開後サイズの上限を検査する (zip bomb 対策)"""
+	if len(members) > MAX_ZIP_MEMBERS:
+		message = f"ZIP のエントリ数が上限 ({MAX_ZIP_MEMBERS}) を超えています"
+		raise RuntimeError(message)
+	if sum(info.file_size for info in members) > MAX_ZIP_UNCOMPRESSED_BYTES:
+		message = f"ZIP の展開後サイズが上限 ({MAX_ZIP_UNCOMPRESSED_BYTES / 1e6:.0f} MB) を超えています"
+		raise RuntimeError(message)
+
+
 def extract_zip(zip_path: Path, dest: Path) -> None:
-	"""ZIP を展開する"""
+	"""ZIP を展開する (エントリ数・展開後サイズの上限を検査する)"""
 	dest.mkdir(parents=True, exist_ok=True)
 	with zipfile.ZipFile(zip_path) as archive:
+		validate_zip_members(archive.infolist())
 		archive.extractall(dest)
 
 
@@ -665,6 +716,14 @@ plugins:
 	assert '    password: "secret"' in patched  # noqa: S101
 	assert '      clientId: "cid"' in patched  # noqa: S101
 	assert '      clientSecret: "csecret"' in patched  # noqa: S101
+
+	validate_zip_members([SimpleNamespace(file_size=10)])
+	try:
+		validate_zip_members([SimpleNamespace(file_size=MAX_ZIP_UNCOMPRESSED_BYTES + 1)])
+	except RuntimeError:
+		pass
+	else:
+		raise AssertionError("zip size limit must raise")  # noqa: EM101, TRY003
 	print("launcher self-check passed")  # noqa: T201
 
 
