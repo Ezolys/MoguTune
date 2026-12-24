@@ -1,5 +1,6 @@
 # Copyright (c) 2026 Milkeyyy
 
+import asyncio
 import datetime
 import logging
 import traceback
@@ -30,6 +31,9 @@ LIST_PAGE_TIMEOUT_S = 120
 """一覧のページ送りのタイムアウト (秒)"""
 AUTOCOMPLETE_LABEL_MAX = 100
 """オートコンプリートの選択肢ラベルの最大文字数"""
+
+_playlist_add_locks: dict[int, asyncio.Lock] = {}
+"""ギルドごとのプレイリスト追加の直列化ロック (上限・重複チェックと登録の間の競合を防ぐ)"""
 
 
 class PresetListView(discord.ui.DesignerView):
@@ -160,45 +164,48 @@ class PlaylistCommands(discord.Cog):
 			# URL 解決に時間がかかってもよいように先に応答を保留する (3秒制限対策)
 			await ctx.defer(ephemeral=True)
 
-			# ギルドごとの上限チェック
-			playlist_count = await storage.count_playlists(ctx.guild_id)
-			if playlist_count >= MAX_PLAYLISTS_PER_GUILD:
-				await ctx.followup.send(
-					view=panel_view(PanelTemplates.error(description=t("cmd.playlist.error.guild_limit"))),
-					ephemeral=True,
-				)
-				return
+			# 上限・重複チェックと登録の間で競合しないようギルド単位で直列化する
+			lock = _playlist_add_locks.setdefault(ctx.guild_id, asyncio.Lock())
+			async with lock:
+				# ギルドごとの上限チェック
+				playlist_count = await storage.count_playlists(ctx.guild_id)
+				if playlist_count >= MAX_PLAYLISTS_PER_GUILD:
+					await ctx.followup.send(
+						view=panel_view(PanelTemplates.error(description=t("cmd.playlist.error.guild_limit"))),
+						ephemeral=True,
+					)
+					return
 
-			# 同じ URL の重複登録チェック
-			if await storage.find_playlist_by_url(ctx.guild_id, url) is not None:
-				await ctx.followup.send(
-					view=panel_view(PanelTemplates.warning(description=t("cmd.playlist.add.error.already_registered"))),
-					ephemeral=True,
-				)
-				return
+				# 同じ URL の重複登録チェック
+				if await storage.find_playlist_by_url(ctx.guild_id, url) is not None:
+					await ctx.followup.send(
+						view=panel_view(PanelTemplates.warning(description=t("cmd.playlist.add.error.already_registered"))),
+						ephemeral=True,
+					)
+					return
 
-			# URL を解決してプレイリストか検証する (曲リストは保存せず曲数のみ記録する)
-			result = await self._fetch(url)
-			if not isinstance(result, SonoPlaylist):
-				await ctx.followup.send(
-					view=panel_view(PanelTemplates.error(description=t("cmd.play.not_a_playlist_url"))),
-					ephemeral=True,
-				)
-				return
+				# URL を解決してプレイリストか検証する (曲リストは保存せず曲数のみ記録する)
+				result = await self._fetch(url)
+				if not isinstance(result, SonoPlaylist):
+					await ctx.followup.send(
+						view=panel_view(PanelTemplates.error(description=t("cmd.play.not_a_playlist_url"))),
+						ephemeral=True,
+					)
+					return
 
-			track_count = len(result.tracks)
-			preset_name = (name or "").strip() or result.name
-			doc = {
-				"_id": str(uuid.uuid7()),
-				"guild_id": ctx.guild_id,
-				"name": preset_name,
-				"description": (description or "").strip(),
-				"url": url,
-				"track_count": track_count,
-				"author_id": ctx.author.id,
-				"created_at": datetime.datetime.now(tz=datetime.UTC),
-			}
-			await storage.add_playlist(doc)
+				track_count = len(result.tracks)
+				preset_name = (name or "").strip() or result.name
+				doc = {
+					"_id": str(uuid.uuid7()),
+					"guild_id": ctx.guild_id,
+					"name": preset_name,
+					"description": (description or "").strip(),
+					"url": url,
+					"track_count": track_count,
+					"author_id": ctx.author.id,
+					"created_at": datetime.datetime.now(tz=datetime.UTC),
+				}
+				await storage.add_playlist(doc)
 
 			await ctx.followup.send(
 				view=panel_view(
