@@ -330,6 +330,8 @@ Windows 10/11 (x64) 向けです。初回だけ必要なものを `runtime/` に
    cd MoguTune
    ```
 
+   > GitHub の ZIP ダウンロードには `core/` サブモジュールが含まれません。ZIP で取得した場合は [MoguTune-Core](https://github.com/Ezolys/MoguTune-Core) を `core/` に配置するか、上記の `git clone --recurse-submodules` で取得してください。Git クローンで `core/` が空の場合は `start.bat` が自動でサブモジュールを取得します。
+
 2. `start.bat` をダブルクリックします。
 
 3. 初回は uv / Python 3.13 / 依存関係の取得が行われ、Discord Bot Token の入力を求められます。入力した値は `.env` に保存されます。

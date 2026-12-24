@@ -3,6 +3,24 @@ setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
 
+if not exist "core\pyproject.toml" (
+	if exist ".git" (
+		echo core サブモジュールを取得しています...
+		git submodule update --init --recursive
+		if errorlevel 1 goto :error
+	) else (
+		echo エラー: core サブモジュールが見つかりません。
+		echo ZIP ダウンロードには core が含まれないため、Git でクローンするか core を手動で配置してください。
+		echo   git clone --recurse-submodules https://github.com/Ezolys/MoguTune.git
+		echo   または https://github.com/Ezolys/MoguTune-Core を core フォルダに配置してください。
+		goto :error
+	)
+)
+if not exist "core\pyproject.toml" (
+	echo エラー: core サブモジュールの取得に失敗しました。
+	goto :error
+)
+
 rem tools/launch.py の UV_VERSION と合わせる
 set "UV_VERSION=0.13.5"
 set "RUNTIME_DIR=%~dp0runtime"
@@ -22,12 +40,9 @@ if not exist "%UV_EXE%" (
 	if errorlevel 1 goto :error
 )
 
-rem shortcut: .venv が存在する場合は uv sync をスキップする (git pull 後など依存更新時は手動で uv sync)
-if not exist ".venv\Scripts\python.exe" (
-	echo Python 3.13 と依存関係を準備しています...
-	"%UV_EXE%" sync
-	if errorlevel 1 goto :error
-)
+echo Python 3.13 と依存関係を準備しています...
+"%UV_EXE%" sync
+if errorlevel 1 goto :error
 
 ".venv\Scripts\python.exe" "tools\launch.py"
 if errorlevel 1 goto :error
