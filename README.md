@@ -44,6 +44,14 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 ## 📥 インストール
 
+### 公開インスタンス
+
+招待するだけで使用可能なインスタンスを公開しています。
+> ⚠️ 公開インスタンスは予告なく稼働を停止する場合があります
+
+[![Invite Discord Bot](https://img.shields.io/badge/公開インスタンス-招待-%235865F2.svg?style=for-the-badge&logo=discord&logoColor=white)](https://mogutune.milkeyyy.com/invite)
+
+### セルフホスト
 セルフホストについては[こちら](#-セルフホスト)をご覧ください。
 
 
@@ -53,7 +61,7 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 ボットに関する質問などは以下の Discord サーバーからお願いします。
 
-[![Support Discord](https://img.shields.io/badge/Discord-Join-%235865F2.svg?style=for-the-badge&color=gray&labelColor=5865F2&logo=discord&logoColor=white)](https://discord.gg/bMf9dDjndC)
+[![Support Discord Server](https://img.shields.io/badge/サポートサーバー-参加-%235865F2.svg?style=for-the-badge&color=418541&labelColor=gray&logo=discord&logoColor=white)](https://discord.gg/bMf9dDjndC)
 
 
 ### 機能要望・不具合報告
@@ -85,7 +93,7 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 クイズの途中でVCに参加した場合は次の問題から参加者に追加され、退出した場合は参加者から外れます。
 
-<img alt="image" src="./resources/images/preview/MoguTune_Preview_Overview_20261220_1.jpg" />
+<img alt="image" src="./resources/images/preview/MoguTune_Preview_Overview_20261224_1.jpg" />
 
 
 > 解答ボタン等のメッセージは、コマンドを実行したテキストチャンネルに関係なく、コマンド実行者が参加しているVC内のテキストチャットに送信されます。
