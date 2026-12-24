@@ -12,8 +12,8 @@
 <table align="center">
   <thead>
     <tr>
-      <th><a href="https://opencode.ai/"><img alt="Vibe Coded 95%" src="https://img.shields.io/badge/Vibe%20Coded-70%25-green?style=for-the-badge"></a></th>
-      <th><a href="https://en.wikipedia.org/wiki/Hand"><img alt="Hand Coded 5%" src="https://img.shields.io/badge/Hand%20Coded-30%25-red?style=for-the-badge"></a></th>
+      <th><a href="https://opencode.ai/"><img alt="Vibe Coded 95%" src="https://img.shields.io/badge/Vibe%20Coded-95%25-green?style=for-the-badge"></a></th>
+      <th><a href="https://en.wikipedia.org/wiki/Hand"><img alt="Hand Coded 5%" src="https://img.shields.io/badge/Hand%20Coded-5%25-red?style=for-the-badge"></a></th>
     </tr>
   </thead>
   <tbody>
