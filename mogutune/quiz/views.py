@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import discord
 from discord.utils import MISSING
@@ -26,6 +27,23 @@ from mogutune.text_safety import escape_markdown
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
+
+_REPLAY_COOLDOWN_MAX = 2
+_REPLAY_COOLDOWN_SECONDS = 5.0
+_replay_cooldowns: dict[int, list[float]] = {}
+"""ユーザーごとのリプレイ実行時刻 (/play と同じ 2回/5秒 のクールダウン)"""
+
+
+def _replay_cooldown_ok(user_id: int) -> float:
+	"""リプレイのクールダウンを判定し、実行可能なら 0、クールダウン中なら残り秒数を返す"""
+	now = time.monotonic()
+	recent = [ts for ts in _replay_cooldowns.get(user_id, []) if now - ts < _REPLAY_COOLDOWN_SECONDS]
+	if len(recent) >= _REPLAY_COOLDOWN_MAX:
+		_replay_cooldowns[user_id] = recent
+		return _REPLAY_COOLDOWN_SECONDS - (now - recent[0])
+	recent.append(now)
+	_replay_cooldowns[user_id] = recent
+	return 0.0
 
 
 async def _try_advance_resolved(session: QuizSession, interaction: discord.Interaction) -> bool:  # noqa: PLR0911
@@ -80,8 +98,8 @@ async def _try_advance_resolved(session: QuizSession, interaction: discord.Inter
 		await session.advance_to_next()
 		return True
 
-	# 主催者モード: 次ボタンと同じく主催者のみが進められる
-	if session.owner is not None and session.owner.id != user_id:
+	# 主催者モード: 次ボタンと同じく主催者のみが進められる (owner が解決できない場合は全員を拒否する)
+	if session.roster.owner_id != user_id:
 		await interaction.respond(
 			view=panel_view(PanelTemplates.error(description=t("view.q.next_q_button.do_not_have_permission"))),
 			ephemeral=True,
@@ -126,6 +144,28 @@ async def _replay_from_view(view: QuizReplayButtonView | QuizEndView, interactio
 					error_code=await DebugLogger.report_internal_error(f"{view.__class__.__name__} interaction.guild is None")
 				)
 			)
+		)
+		return
+
+	# /play と同じくチャンネルでの送信権限を要求する (権限のないメンバーによる旧メッセージからの開始を防ぐ)
+	channel = interaction.channel
+	perms_for = getattr(channel, "permissions_for", None)
+	perms = perms_for(interaction.user) if perms_for is not None else None
+	if perms is None or not perms.send_messages:
+		await interaction.respond(
+			view=panel_view(PanelTemplates.error(description=t("view.q.replay.no_permission"))),
+			ephemeral=True,
+			delete_after=3,
+		)
+		return
+
+	# /play と同じクールダウン (2回/5秒) を適用する (連打による準備処理の集中を防ぐ)
+	remaining = _replay_cooldown_ok(interaction.user.id)
+	if remaining > 0:
+		await interaction.respond(
+			view=panel_view(PanelTemplates.warning(description=t("cmdmsg.cooldown_warning", int(remaining) + 1))),
+			ephemeral=True,
+			delete_after=3,
 		)
 		return
 
@@ -591,8 +631,8 @@ class QuizNextQButtonView(discord.ui.DesignerView):
 				except discord.errors.NotFound:
 					pass
 				return
-		# 主催者モード: クイズのオーナーだけがこのボタンを押せるようにする
-		elif self.session.owner is not None and self.session.owner.id != interaction.user.id:
+		# 主催者モード: クイズのオーナーだけがこのボタンを押せるようにする (owner 未解決でも owner_id で判定する)
+		elif self.session.roster.owner_id != interaction.user.id:
 			await interaction.response.send_message(
 				view=panel_view(
 					PanelTemplates.error(
@@ -964,9 +1004,9 @@ class QuizAnswerButtonView(discord.ui.DesignerView):
 				except discord.errors.NotFound:
 					pass
 				return
-		# 主催者モード: クイズのオーナーだけがこのボタンを押せるようにする
+		# 主催者モード: クイズのオーナーだけがこのボタンを押せるようにする (owner 未解決でも owner_id で判定する)
 		else:
-			if self.session.owner is not None and self.session.owner.id != interaction.user.id:
+			if self.session.roster.owner_id != interaction.user.id:
 				await interaction.respond(
 					view=panel_view(
 						PanelTemplates.error(
