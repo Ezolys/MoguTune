@@ -50,6 +50,7 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 ) -> None:
 	"""クイズを開始する"""
 	session = None
+	pending_token: str | None = None
 	try:
 		if playback_mode not in PLAYBACK_MODES:
 			playback_mode = "intro"
@@ -130,7 +131,7 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 			return
 
 		# ここからセッション作成まで await を挟むため、先に準備中として予約する
-		quiz_session_manager.set_pending_owner(guild.id, user.id)
+		pending_token = quiz_session_manager.set_pending_owner(guild.id, user.id)
 
 		# 事前権限チェック（不足があれば詳細メッセージで中断）
 		try:
@@ -264,6 +265,8 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 			text_channel_id=text_channel_id,
 			owner_id=user.id,
 		)
+		# 自分の予約がまだ残っている場合のみ解除する (他の呼び出しの予約を壊さない)
+		quiz_session_manager.clear_pending_owner(guild.id, pending_token)
 		bot_id = client.user.id if client.user else 0
 		# VCに参加しているユーザーをプレイヤーとして追加する
 		for u in voice_channel.voice_states:  # .members を使うと正しくメンバー一覧を取得できない
@@ -324,4 +327,6 @@ async def prepare_play(  # noqa: C901, PLR0911, PLR0912, PLR0915
 		except Exception:
 			logger.exception("Internal Error Message Send Failed")
 	finally:
-		quiz_session_manager.clear_pending_owner(guild.id, user.id)
+		# 自分が取得した予約のみを解放する (拒否された重複呼び出しが他の予約を壊さないように)
+		if pending_token is not None:
+			quiz_session_manager.clear_pending_owner(guild.id, pending_token)
