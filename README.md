@@ -35,9 +35,9 @@
 
 Discordでイントロクイズが遊べるBotです。
 
-VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp などのプレイリストを渡すと、早押しクイズがプレイできます。
+VCに接続し、コマンドで YouTube / Spotify / SoundCloud などのプレイリストを渡すと、早押しクイズがプレイできます。
 
-アーティストページのURLなどを使うこともできます。サーバーごとのクイズ設定やクイズ結果のリーダーボード、お気に入りプレイリストの登録にも対応しています。
+プレイリストやアルバムのURLのほか、アーティストページなどプレイリストとして解決できるURLも使えます。サーバーごとのクイズ設定やクイズ結果のリーダーボード、お気に入りプレイリストの登録にも対応しています。
 
 > 対応しているURL/プラットフォームについては[こちら](#-対応プラットフォーム)
 
@@ -75,7 +75,7 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 任意のVCに接続して `/play` コマンドを実行すると、URLと問題数、再生モードを入力するモーダルが表示されます。
 
-プレイリストやアルバムのURLを入力して `送信` を押すと、コマンド実行者がその時参加していたVC内のメンバーを参加者としたクイズの準備が始まります。
+プレイリストやアルバムのURLを入力して `送信` を押すと、ボットがVCに接続して参加受付を開始し、VC内のテキストチャットに開始メッセージが送信されます。
 
 > URLを含むメッセージを右クリックして「アプリ」→「クイズをプレイ」を選ぶことでもクイズを開始できます。
 
@@ -87,27 +87,33 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 <img alt="image" src="./resources/images/preview/MoguTune_Preview_Play_20261220_1.jpg" />
 
 
-再生モードに `chorus` を指定すると、各問題をサビの開始位置 (2秒前) から再生します。`chorus` モードではサビ解析の完了を待ち、サビ位置を取得できない曲は出題対象から除外します。サビ位置は自動検出のため誤る場合があり、その場合は終了後のフィードバックから報告できます。
+開始メッセージの「参加」ボタンを押すと参加の意思表示になり (押し直すと取り消し)、主催者は自動で参加します。参加受付中はVCへの途中参加も可能です。
 
-「準備完了」ボタンを押すと参加の意思表示になり、参加者の過半数が準備完了するとクイズが開始されます。
+主催者が「開始」ボタンを押すとクイズが開始されます。「サビ解析完了後に開始」ボタンを押した場合と、再生モードが `chorus` の場合は、サビ解析の完了を待ってから開始されます。参加者0人の場合は開始できず、90秒以内に開始されなかった場合は中止されます (サビ解析が進行中の間は最大5分間延長されます)。
 
-クイズの途中でVCに参加した場合は次の問題から参加者に追加され、退出した場合は参加者から外れます。
+再生モードに `chorus` を指定すると、各問題をサビの開始位置 (2秒前) から再生します。`chorus` モードではサビ解析の完了を待ち、サビ位置を取得できない曲は出題対象から除外して未試行の曲から補充します。曲が足りない場合はクイズを開始せずに中断します。サビ位置は自動検出のため誤る場合があり、その場合は終了後のフィードバックから報告できます。
+
+クイズ開始後にVCへ途中参加することはできません。クイズ中にVCから退出するとプレイヤーから外れ、主催者またはボットがVCから退出した場合やプレイヤーが0人になった場合はクイズが終了します。
 
 <img alt="image" src="./resources/images/preview/MoguTune_Preview_Overview_20261224_1.jpg" />
 
 
-> 解答ボタン等のメッセージは、コマンドを実行したテキストチャンネルに関係なく、コマンド実行者が参加しているVC内のテキストチャットに送信されます。
+> 解答ボタン等のメッセージは、コマンドを実行したテキストチャンネルに関係なく、クイズを実行しているVC内のテキストチャットに送信されます。VC内に送信できない場合は、コマンドを実行したテキストチャンネルへエラーが通知されます。
 
 > <img alt="image" src="https://github.com/user-attachments/assets/c143b9d7-275f-4a8a-babd-4ce604fb5b4c" />
 
 
 ### 解答
 
-「解答」ボタンを押すと5つの選択肢から楽曲を選択する項目が表示され、楽曲を選択することで解答することができます。
+「解答」ボタンを押すと早押しの受付が行われ、最初に押した1人だけが解答権を得て、その人にのみ5つの選択肢が表示されます。選択肢から楽曲を選択することで解答できます。
 
-7秒以内に解答できなかった場合は自動的に解答が終了します。
+解答権を得てから7秒以内に選択できなかった場合は不正解 (お手つき) になります。
 
-間違えた場合は **お手つき状態** となり、次の人の解答が終わるまで解答できません。
+間違えた場合は **お手つき状態** となり、次に誰かの解答が受理されるまで解答できません (クイズの参加者が1人だけの場合はお手つき中でも解答できます)。
+
+「問題をスキップ」ボタンを押すと、進行方式に従って (参加者の投票 (過半数) または主催者) 現在の問題をスキップできます。
+
+正解・スキップ・タイムアップ後は答えの楽曲がサビから再生され (サビ位置を取得できない場合は曲の先頭から)、「次の問題へ」ボタンが別メッセージで表示されます。ボタンは進行方式に従って押すことができ、リプレイ終了後15秒以内に押されない場合は自動で次の問題へ進みます。
 
 <img alt="image" src="./resources/images/preview/MoguTune_Preview_A_20261220_1.jpg" />
 
@@ -116,11 +122,11 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 ### クイズの終了
 
-最後の問題が終わると自動的にクイズが終了し、トップ3のランキングと問題ごとの正解者が表示されます。表示が長い場合はページ送りボタンで前後のページに切り替えられます。
+最後の問題が終わると自動的にクイズが終了し、トップ3のランキングと問題ごとの正解者が表示されます (同点の人は同じ順位で表示されます)。表示が長い場合はページ送りボタンで前後のページに切り替えられます。
 
-「同じ設定で再度プレイ」ボタンを押すと、同じプレイリスト、同じ出題数で再度クイズを開始することができます。
+「同じ設定で再度プレイ」ボタンを押すと、同じプレイリスト・出題数・再生モードで再度クイズを開始することができます。このボタンはVCに接続しているユーザーが押せるほか、`/play` と同じ送信権限とクールダウンが適用されます。
 
-> `/end` を実行すると、クイズを強制的に終了することができます。この場合、ランキングは終了時点のスコアになります。
+> `/end` を実行すると、クイズを強制的に終了することができます。実行できるのはそのクイズの主催者のみです。この場合、ランキングは終了時点のスコアになります。クイズが開始されていないがボットがVCに接続したままの場合は、主催者またはサーバー管理権限を持つユーザーが `/end` で切断できます。
 
 <img alt="image" src="./resources/images/preview/MoguTune_Preview_Result_20261220_1.jpg" />
 
@@ -128,6 +134,8 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 ### 楽曲に関するフィードバック
 
 クイズのプレイ中、楽曲名やアーティスト名の表記が誤っていたり、サビの再生位置がずれていたりした場合は、クイズ終了後に表示される `フィードバックを送る` ボタンから報告のご協力をお願いします。
+
+問題数が25問以下の場合はモーダル内で、26問以上の場合は問題選択画面で問題を選んでから報告します。報告内容にはユーザーID・ユーザー名も送信されます (モーダルに注意文が表示されます)。短時間に連続で送信することはできません (30秒あたり5回まで)。
 
 <img alt="image" src="./resources/images/preview/MoguTune_Preview_Feedback_20261220_1.jpg" />
 
@@ -138,8 +146,11 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 デフォルトでは、次の問題への進行やスキップは参加者の投票 (過半数) で行われます。
 
-`/settings set` で `主催者のみ` に変更すると、`/play` コマンドを実行したユーザー (**ホスト**) だけがこれらの操作を行えるようになります。
-この場合、ホストがVCから退出するとクイズは終了します。
+`/settings set` で `主催者のみ` に変更すると、`/play` コマンドを実行したユーザー (**主催者**) だけがこれらの操作を行えるようになります。
+
+主催者がVCから退出すると、進行方式に関係なくクイズは終了します。
+
+設定はクイズ開始時に読み込まれるため、クイズ中に変更しても次回のクイズから反映されます。
 
 
 ### サーバーごとに設定可能な項目
@@ -148,17 +159,22 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 | 設定項目 | 説明 | 設定値 | デフォルト |
 | --- | --- | --- | --- |
-| `artist_in_answers` | 解答の選択肢にアーティスト名を表示するか (UGC動画を除く) | `True(オン)`/`False(オフ)` | `False` |
+| `artist_in_answers` | 解答候補にアーティスト名を含めるか (UGC動画を除く) | `True(オン)`/`False(オフ)` | `False` |
 | `progression_mode` | 次の問題への進行・スキップの方式 | `主催者のみ`/`参加者の投票 (過半数)` | `参加者の投票 (過半数)` |
 
 > YouTube の楽曲動画は曲名とアーティスト名を分離表示し、UGC動画は動画タイトルをそのまま表示するため、`artist_in_answers` がオフでも UGC動画にはアーティスト名が含まれる場合があります。
 
 
+### メンテナンスモード
+
+`/maintenance` コマンドまたはダッシュボードからメンテナンスモードを切り替えられます。メンテナンスモード中は `/play` でクイズを開始できず、`/play` を実行するとメンテナンス中である旨 (コマンドで指定した任意のメッセージがあればそちら) が表示されます。ダッシュボードからの切り替えは MongoDB モードのみ利用できます。
+
+
 ### リーダーボード
 
-`/leaderboard` で、サーバーごとの正解数ランキングを表示できます。
+`/leaderboard` で、サーバーごとの正解数と正解率のランキングを表示できます。ボットがサーバーに参加して以降の累計が表示されます。
 
-自分自身の順位や統計は `/stats` で確認できます。
+自分自身の順位や統計は `/stats` で確認できます (自分にのみ表示されます)。
 
 
 ## *️⃣ コマンド一覧
@@ -167,26 +183,28 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 ### クイズ
 
-- `/play [プレイリスト等のURL] [出題数 (1~50) | デフォルト: 10] [再生モード (intro/chorus) | デフォルト: intro]`
+- `/play [query] [q_count] [playback_mode]`
 
-  クイズを開始します。URLのほか、プリセット (公式プリセットとサーバーに登録したお気に入りプレイリスト) もオートコンプリートから選択できます。URLを省略すると、URLと問題数、再生モードを入力するクイズ開始モーダルが表示されます。`intro` は曲の先頭から、`chorus` はサビから出題します。
+  クイズを開始します。`query` にはプレイリスト等のURLのほか、プリセット (公式プリセットとサーバーに登録したお気に入りプレイリスト) もオートコンプリートから選択できます。URLを入力すると、YouTube / Spotify / SoundCloud のURL種別ラベルが表示されます。
+
+  `q_count` は出題数 (`1~50 | デフォルト: 10`)、`playback_mode` は再生モード (`intro`: 曲の先頭から / `chorus`: サビから | デフォルト: `intro`) です。`query` を省略すると、`q_count` と `playback_mode` を初期値にしたクイズ開始モーダルが表示されます。
 
   対応しているプレイリストのプラットフォームは Lavalink の設定によって異なります。詳しくは[こちら](#-対応プラットフォーム)を参照してください。
 
 
 - `/end`
 
-  実行中のクイズを強制的に終了します。正解数などのスコアはコマンドが実行された時点の状態で終了します。
+  実行中のクイズを強制的に終了します (クイズの主催者のみ)。正解数などのスコアはコマンドが実行された時点の状態で終了します。
 
 
 - `/sessions`
 
-  ボットが実行しているクイズの総セッション数を表示します。
+  ボットが実行しているクイズのセッション数と上限 (`MAX_SESSIONS`、0 なら無制限) を表示します。
 
 
-- `/leaderboard [表示件数 (1~25) | デフォルト: 10]`
+- `/leaderboard [limit]`
 
-  サーバーのリーダーボード (正解数ランキング) を表示します。
+  サーバーのリーダーボード (正解数と正解率のランキング) を表示します。`limit` は表示件数 (`1~25 | デフォルト: 10`) です。
 
 
 - `/stats`
@@ -203,29 +221,29 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 > すべてのコマンドにサーバー管理権限が必要です。
 
-- `/preset add <URL> [名前] [説明]`
+- `/preset add <url> [name] [description]`
 
-  お気に入りのプレイリスト (YouTube, Spotify, SoundCloud) を登録します。名前を省略するとプレイリストのタイトルが使われます。登録したプリセットは `/play` のオートコンプリートから選択できます。
+  お気に入りのプレイリスト (YouTube, Spotify, SoundCloud) のURLを登録します。名前を省略するとプレイリストのタイトルが使われます。サーバーごとに50個まで登録でき、同じURLを重複して登録することはできません。登録したプリセットは `/play` のオートコンプリートから選択できます。
 
 
 - `/preset list`
 
-  登録済みのプレイリスト一覧を表示します。
+  登録済みのプレイリスト一覧を表示します。一覧が長い場合はページ送りできます。
 
 
-- `/preset edit <プレイリスト> [新しい名前] [新しい説明]`
+- `/preset edit <playlist> [name] [description]`
 
   プレイリストの名前・説明を編集します。
 
 
-- `/preset delete <プレイリスト>`
+- `/preset delete <playlist>`
 
   プレイリストの登録を解除します。
 
 
-- `/preset detail <プレイリスト>`
+- `/preset detail <playlist>`
 
-  プレイリストの詳細 (URL・曲数など) を表示します。
+  プレイリストの詳細 (名前・説明・URL・作成者・作成日・曲数) を表示します。
 
 
 ### 設定
@@ -251,12 +269,17 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 
 - `/ping`
 
-  ボットの Discord Gateway の応答速度を表示します。(サーバー管理権限が必要)
+  ボットの Discord Gateway の応答速度を表示します。(管理者権限が必要)
 
 
 - `/lavalink_node_info [node]`
 
   Lavalink ノードの情報を表示します。(ボットのオーナー限定)
+
+
+- `/maintenance <enabled> [message]`
+
+  メンテナンスモードを切り替えます (ボットのオーナー限定)。`enabled` で有効/無効を切り替え、メンテナンスモードが有効なときに `message` を指定すると `/play` 実行時にそのメッセージが表示されます。
 
 
 ## 🎧 対応プラットフォーム
@@ -266,7 +289,6 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud / Bandcamp な�
 ![YouTube](https://img.shields.io/badge/YouTube-FF0000?style=flat-square&logo=youtube&logoColor=white)
 ![Spotify](https://img.shields.io/badge/Spotify-1DB954?style=flat-square&logo=spotify&logoColor=white)
 ![SoundCloud](https://img.shields.io/badge/SoundCloud-FF5500?style=flat-square&logo=soundcloud&logoColor=white)
-![Bandcamp](https://img.shields.io/badge/Bandcamp-629AA9?style=flat-square&logo=bandcamp&logoColor=white)
 
 上記以外のプラットフォームも使用可能ですが、Lavalink の設定や導入しているプラグインによって異なります。
 
@@ -292,7 +314,7 @@ Spotify などの直接オーディオを取得することができないプラ
 
 - [Docker](https://docs.docker.com/get-docker/) / Docker Compose (常時稼働のサーバー向け)
 - Discord ボットのトークン ([Discord Developer Portal](https://discord.com/developers/applications))
-- MongoDB ([MongoDB Atlas](https://www.mongodb.com/atlas) などのホスティングサービス、または自前のサーバー)
+- MongoDB ([MongoDB Atlas](https://www.mongodb.com/atlas) などのホスティングサービス、または自前のサーバー) — MongoDB モードで運用する場合のみ (JSON モードなら不要)
 
 > Windows のデスクトップPCで試すだけなら、Docker と MongoDB は不要です。下記の「Windows でワンクリック起動する」を参照してください。
 
@@ -310,14 +332,14 @@ Windows 10/11 (x64) 向けです。初回だけ必要なものを `runtime/` に
 
 2. `start.bat` をダブルクリックします。
 
-3. 初回は Discord Bot Token の入力を求められます。入力した値は `.env` に保存されます。
+3. 初回は uv / Python 3.13 / 依存関係の取得が行われ、Discord Bot Token の入力を求められます。入力した値は `.env` に保存されます。
 
 4. Lavalink の起動を待つと Bot が起動します。終了するには `Ctrl+C` を押すか、ウィンドウを閉じてください。
 
 - 初回のダウンロードは約250MBです (uv / Python 3.13 / 依存関係 / Lavalink / 必要なら Temurin JRE 17)。MongoDB は取得しません。
 - データは `data/mogutune.json` (JSONモード) に保存されます。バックアップはこのファイルをコピーしてください。
 - `runtime/` は再取得できるファイルの置き場です。削除しても `data/` と `.env` は残ります。
-- 既存の `.env` に `DB_URI` (Atlasなど) が設定されている場合は MongoDB モードで起動します。JSONに切り替えるには `STORAGE_BACKEND=json` を設定してください。
+- `STORAGE_BACKEND` が未設定の場合、既存の `.env` に `DB_URI` (Atlasなど) が設定されていれば MongoDB モード、未設定またはサンプル値のままなら JSON モードで起動します。明示的に切り替えるには `STORAGE_BACKEND=mongo` または `STORAGE_BACKEND=json` を設定してください。
 - ダッシュボードは MongoDB 専用です。JSONモードではテレメトリが無効になり、ダッシュボードは使用できません。
 - ローカル効果音ファイルは未対応です (URL 指定は可能)。
 - 取得する Lavalink / Temurin / uv は公式配布元のライセンスに従います。
@@ -344,6 +366,9 @@ Windows 10/11 (x64) 向けです。初回だけ必要なものを `runtime/` に
 
    - `TOKEN`: Discord Bot Token
    - `DB_URI`: MongoDB の接続文字列
+   - `LAVALINK_SERVER_PASSWORD`: Lavalink の接続パスワード (Bot 側の `LAVALINK_PASSWORD` にも使われます)
+
+   > Docker Compose 構成 (`compose.yml` / `compose.bot.yml`) では MongoDB モードのみ利用できます (`DB_URI` が必須で、`STORAGE_BACKEND` は Bot に渡されません)。
 
 3. コンテナを起動します。
 
@@ -358,8 +383,8 @@ Windows 10/11 (x64) 向けです。初回だけ必要なものを `runtime/` に
 
 Bot と Lavalink を別々のサーバーで動かす場合は、それぞれ単体で起動できる compose ファイルを用意しています。
 
-- `compose.bot.yml`: Bot のみを起動します (Lavalink を別サーバーで動かす場合)。`LAVALINK_HOST` の設定が必須です
-- `compose.lavalink.yml`: Lavalink のみを起動します。効果音用の `./sfx` のマウントはこちら側に含まれます
+- `compose.bot.yml`: Bot のみを起動します (Lavalink を別サーバーで動かす場合)。`TOKEN` / `DB_URI` / `LAVALINK_HOST` / `LAVALINK_PASSWORD` の設定が必須です
+- `compose.lavalink.yml`: Lavalink のみを起動します。`LAVALINK_SERVER_PASSWORD` が必須で、効果音用の `./sfx` のマウントはこちら側に含まれます
 
 ```bash
 # Bot サーバーで実行
@@ -369,7 +394,7 @@ docker compose -f compose.bot.yml up -d --build
 docker compose -f compose.lavalink.yml up -d --build
 ```
 
-Lavalink のポート (デフォルト: `2333`) には Bot サーバーから接続できるようにし、外部からは接続できないようにファイアウォール等で制限してください。
+Lavalink のポート (デフォルト: `2333`) には Bot サーバーから接続できるようにし、外部からは接続できないようにファイアウォール等で制限してください。`compose.lavalink.yml` は既定で `127.0.0.1` でのみ待ち受ける (`LAVALINK_BIND_ADDRESS`) ため、別サーバーから接続する場合は `LAVALINK_BIND_ADDRESS=0.0.0.0` などに変更してください。
 
 > [!IMPORTANT]
 > Bot と Lavalink / Backend API の通信がサーバー間のネットワークを通る場合、平文のままではパスワードや Secret を盗み見される可能性があります。
@@ -389,55 +414,67 @@ Docker を使わずに直接実行することもできます。
    uv sync
    ```
 
-3. Lavalink を用意します。`compose.lavalink.yml` を使って Lavalink のみを起動できます。
+3. `.env` を作成し、`LAVALINK_SERVER_PASSWORD` と `LAVALINK_PASSWORD` を同じ値に設定します。JSONモードで動かす場合は `STORAGE_BACKEND=json` を設定します (MongoDB不要・ダッシュボードは使用不可)。MongoDB を使う場合は `.env` の `DB_URI` に接続文字列を設定するか、JSONモードにしてください。
+
+   ```bash
+   cp .env.example .env
+   ```
+
+4. Lavalink を用意します。`compose.lavalink.yml` を使って Lavalink のみを起動できます。
 
    ```bash
    docker compose -f compose.lavalink.yml up -d
    ```
 
-   > MongoDB を使う場合は別途用意し、`.env` の `DB_URI` に接続文字列を設定してください。JSONモードなら MongoDB は不要です。
-
-4. `.env` を設定して実行します。JSONモードで動かす場合は `STORAGE_BACKEND=json` を設定します (MongoDB不要・ダッシュボードは使用不可)。
+5. Bot を起動します。
 
    ```bash
-   cp .env.example .env
-   python main.py
+   uv run python main.py
    ```
 
 
 ### 環境変数
 
-`.env.example` にすべての項目がコメント付きで記載されています。主な項目は以下のとおりです。
+`.env.example` に主な項目がコメント付きで記載されています。以下はその抜粋です。
 
 | 変数名 | 必須 | 説明 |
 | --- | --- | --- |
 | `TOKEN` | 必須 | Discord Bot Token |
-| `STORAGE_BACKEND` | 任意 | `mongo` (既定) または `json`。`json` は MongoDB 不要・テレメトリ無効 |
+| `STORAGE_BACKEND` | 任意 | `mongo` (既定) または `json`。`json` は MongoDB 不要・テレメトリ無効 (Docker Compose では渡されない) |
 | `DB_URI` | mongo時必須 | MongoDB の接続文字列 |
 | `DB_NAME` | 任意 | データベース名 (デフォルト: `mogutune`) |
 | `JSON_STORAGE_PATH` | 任意 | JSONモードの保存先 (デフォルト: `data/mogutune.json`) |
-| `LAVALINK_HOST` | 任意 | Lavalink のホスト名 (同一の compose で起動する場合は `lavalink`。別サーバー構成では必須) |
+| `LAVALINK_HOST` | 任意 | Lavalink のホスト名 (同一の compose で起動する場合は `lavalink`。`compose.bot.yml` では必須) |
 | `LAVALINK_PORT` | 任意 | Lavalink のポート (デフォルト: `2333`) |
-| `LAVALINK_PASSWORD` | 任意 | Lavalink の接続パスワード (`LAVALINK_SERVER_PASSWORD` と一致させる) |
+| `LAVALINK_PASSWORD` | 任意 | Lavalink の接続パスワード (`LAVALINK_SERVER_PASSWORD` と一致させる。`compose.bot.yml` では必須) |
 | `LAVALINK_SECURE` | 任意 | Lavalink へ `https` で接続するか (デフォルト: `false`) |
+| `LAVALINK_ALLOW_INSECURE` | 任意 | 非ループバック宛の平文接続を許可するか (`true` で許可。デフォルト: `false`) |
 | `LAVALINK_LABEL` | 任意 | Lavalink ノードの ID (デフォルト: `LAVALINK_HOST` と同じ値) |
-| `MUSIC_VOLUME` | 任意 | 楽曲の再生音量 (デフォルト: `20`) |
-| `SFX_VOLUME` | 任意 | 効果音の音量 (デフォルト: `10`) |
+| `MUSIC_VOLUME` | 任意 | 楽曲の再生音量 (コードのデフォルト: `10`。`.env.example` では `20`、compose では `20`) |
+| `SFX_VOLUME` | 任意 | 効果音の音量 (コードのデフォルト: `10`。`.env.example` では `15`、compose では `10`) |
 | `MAX_SESSIONS` | 任意 | 同時に実行できるクイズの最大セッション数 (デフォルト: `0` = 無制限) |
+| `PLAYLIST_TRACK_LIMIT` | 任意 | プレイリストの曲数上限 (デフォルト: `500`、`0` で無制限) |
+| `PLAYLIST_UNLIMITED_GUILD_IDS` | 任意 | 曲数上限を適用しないギルド ID (カンマ区切り) |
 | `SFX_QUIZ_*` | 任意 | クイズの効果音 ([効果音](#効果音)を参照) |
-| `NORMALIZE_*` | 任意 | 楽曲の音量をラウドネス補正する設定 (L3N-Plugin の `loudnessNormalization` フィルタへ渡す。`NORMALIZE_ENABLED` で有効/無効を切り替え) |
+| `NORMALIZE_*` | 任意 | 楽曲の音量をラウドネス補正する設定 (L3N-Plugin の `loudnessNormalization` フィルタへ渡す。デフォルト: `NORMALIZE_ENABLED=true` / `NORMALIZE_TARGET_LUFS=-14` / `NORMALIZE_MAX_BOOST_DB=14` / `NORMALIZE_MAX_CUT_DB=10` / `NORMALIZE_LIMITER_MAX_AMPLITUDE=0.95`) |
+| `BACKEND_API_URL` | 任意 | サビ検出・フィードバック送信・楽曲名の上書き取得・バージョン表示に使う Backend API の URL |
+| `BACKEND_API_SECRET` | 任意 | Backend API の Secret |
+| `BACKEND_ALLOW_INSECURE` | 任意 | 非ループバック宛の `http://` 接続を許可するか (`true` で許可。デフォルト: `false`) |
 | `PLUGINS_LAVASRC_SPOTIFY_CLIENT_ID` / `PLUGINS_LAVASRC_SPOTIFY_CLIENT_SECRET` | 任意 | Spotify のURLを使う場合に必要 ([Spotify Developer Dashboard](https://developer.spotify.com/) で取得) |
-| `SERVER_ADDRESS` / `SERVER_PORT` / `LAVALINK_SERVER_PASSWORD` | 任意 | Lavalink サーバー本体の設定 (`LAVALINK_*` 側と合わせる) |
+| `PLUGINS_LAVASRC_SPOTIFY_COUNTRY_CODE` / `PLUGINS_LAVASRC_SPOTIFY_PLAYLIST_LOAD_LIMIT` / `PLUGINS_LAVASRC_SPOTIFY_ALBUM_LOAD_LIMIT` | 任意 | Spotify の市場コード (デフォルト: `JP`) とプレイリスト/アルバムの読み込みページ数 |
+| `SERVER_ADDRESS` / `SERVER_PORT` / `LAVALINK_SERVER_PASSWORD` | 任意 | Lavalink サーバー本体の設定 (`LAVALINK_*` 側と合わせる。`LAVALINK_SERVER_PASSWORD` は compose で必須) |
+| `LAVALINK_BIND_ADDRESS` | 任意 | `compose.lavalink.yml` の待ち受けアドレス (デフォルト: `127.0.0.1`。別サーバーから接続する場合のみ変更) |
 | `UPTIME_KUMA_PUSH_URL` | 任意 | 設定すると [Uptime Kuma](https://github.com/louislam/uptime-kuma) へ死活監視の heartbeat を送信 |
-| `DEBUG` / `DEBUG_GUILD_ID` / `DEBUG_LOG_GUILD_ID` / `DEBUG_LOG_TEXT_CHANNEL_ID` | 任意 | 開発・デバッグ用の設定 |
+| `DEBUG` / `DEBUG_GUILD_ID` | 任意 | 開発・デバッグ用の設定 (`DEBUG=true` でデバッグモード、`DEBUG_GUILD_ID` でコマンドを同期するギルドを指定) |
+| `DEBUG_LOG_GUILD_ID` / `DEBUG_LOG_TEXT_CHANNEL_ID` | 任意 | 内部エラーを投稿する Discord サーバー ID / テキストチャンネル ID (`DEBUG` とは独立) |
 
 
 ### ストレージの切り替え
 
-`STORAGE_BACKEND` で保存先を選べます。
+`STORAGE_BACKEND` で保存先を選べます。Docker Compose 構成では MongoDB モードのみ利用できます。
 
 - **mongo (既定)**: `DB_URI` / `DB_NAME` の MongoDB を使います。ダッシュボード向けテレメトリも記録されます。
-- **json**: `data/mogutune.json` に保存します。MongoDB が不要で、デスクトップ起動向けです。テレメトリは無効になり、ダッシュボードは使用できません。
+- **json**: `data/mogutune.json` に保存します。MongoDB が不要で、デスクトップ起動・ローカル実行向けです。テレメトリは無効になり、ダッシュボードは使用できません。
 
 JSONモードの注意点:
 
@@ -454,10 +491,12 @@ JSONモードの注意点:
 | 変数名 | 再生タイミング |
 | --- | --- |
 | `SFX_QUIZ_Q` | 問題を出題したとき |
-| `SFX_QUIZ_A` | 解答の選択肢を表示したとき |
+| `SFX_QUIZ_A` | 解答者が確定し、解答中表示になったとき |
 | `SFX_QUIZ_CORRECT` | 正解したとき |
 | `SFX_QUIZ_INCORRECT` | 不正解のとき |
 | `SFX_QUIZ_ERROR` | 楽曲の再生に失敗したとき |
+
+> Docker Compose 構成 (`compose.yml` / `compose.bot.yml`) では `SFX_QUIZ_ERROR` はコンテナへ渡されないため再生されません。
 
 
 ## 📚 関連リポジトリー
