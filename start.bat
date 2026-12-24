@@ -15,21 +15,18 @@ if errorlevel 1 (
 	goto :error
 )
 
-if not exist "core\pyproject.toml" (
-	if exist ".git" (
-		echo Fetching core submodule...
-		git submodule update --init --recursive
-		if errorlevel 1 goto :error
-	) else (
-		echo Error: core submodule not found.
-		echo ZIP downloads do not include core. Clone with Git or place MoguTune-Core in the core folder.
-		echo   git clone --recurse-submodules https://github.com/Ezolys/MoguTune.git
-		echo   or extract https://github.com/Ezolys/MoguTune-Core into the core folder.
-		goto :error
-	)
+rem Update the core submodule on every launch: pulling the parent repo changes the
+rem recorded commit, and stale core breaks runtime (missing locales / logic).
+if exist ".git" (
+	echo Updating core submodule...
+	git submodule update --init --recursive
+	if errorlevel 1 goto :error
 )
 if not exist "core\pyproject.toml" (
-	echo Error: failed to fetch core submodule.
+	echo Error: core submodule not found.
+	echo ZIP downloads do not include core. Clone with Git or place MoguTune-Core in the core folder.
+	echo   git clone --recurse-submodules https://github.com/Ezolys/MoguTune.git
+	echo   or extract https://github.com/Ezolys/MoguTune-Core into the core folder.
 	goto :error
 )
 
