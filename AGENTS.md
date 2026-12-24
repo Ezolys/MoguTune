@@ -93,6 +93,10 @@ start.bat
 
 Windows デスクトップ向けには `start.bat` + `tools/launch.py` のポータブルランチャーがある。uv / Python 3.13 / Lavalink / 必要なら Temurin JRE 17 を `runtime/` に取得し、既定で JSON モード (MongoDB不要) で起動する。既存の `.env` に `DB_URI` があり `STORAGE_BACKEND` が未設定なら mongo モード。`runtime/` は再取得可能、`data/mogutune.json` はバックアップ対象。
 
+## コミット
+
+- コミットメッセージには `docs:` / `feat:` / `fix:` / `refactor:` / `chore:` などの接頭語を付ける（例: `docs: README から ready_threshold の記述を削除`）
+
 ## コードスタイル
 
 - **インデント**: タブ（スペース禁止）
