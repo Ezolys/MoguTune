@@ -15,11 +15,15 @@ _prefetch_tasks: set[asyncio.Task[Any]] = set()
 
 class YTMostReplayedAPI:
 	_API_URL: ClassVar[str] = getenv("BACKEND_API_URL", "http://localhost") + "/"
+	# BACKEND_API_URL が未設定・空文字なら API 呼び出しを一切行わない
+	_HAS_API: ClassVar[bool] = bool(getenv("BACKEND_API_URL", "").strip())
 	cl = AsyncClient()
 
 	@classmethod
-	async def get_chorus_info(cls, youtube_url: str) -> int | None:
+	async def get_chorus_info(cls, youtube_url: str) -> int | None:  # noqa: PLR0911
 		"""Backend API からサビ部分のデータを取得して、サビ開始2秒前の再生位置 (ミリ秒) を返す"""
+		if not cls._HAS_API:
+			return None
 		if not is_youtube_url(youtube_url):
 			logger.warning("Backend API /chorus: 許可されていない URL のため送信を中止: %s", youtube_url)
 			return None
@@ -52,6 +56,8 @@ class YTMostReplayedAPI:
 	@classmethod
 	async def request_analysis(cls, youtube_url: str) -> None:
 		"""バックエンドへサビ解析を依頼する (結果は使わない)"""
+		if not cls._HAS_API:
+			return
 		if not is_youtube_url(youtube_url):
 			logger.warning("Backend API /structure: 許可されていない URL のため送信を中止: %s", youtube_url)
 			return
@@ -76,6 +82,8 @@ class YTMostReplayedAPI:
 	@classmethod
 	async def send_feedback(cls, payload: dict[str, object]) -> bool:
 		"""フィードバックをバックエンドへ送信する (成功時 True)"""
+		if not cls._HAS_API:
+			return False
 		try:
 			res = await cls.cl.post(
 				cls._API_URL + "feedback",
@@ -97,6 +105,8 @@ class YTMostReplayedAPI:
 		track_uris: list[str] | None = None,
 	) -> dict[str, dict[str, object]]:
 		"""動画ID・曲URI一覧に対応する楽曲名の手動上書きを取得する (失敗時は空辞書)"""
+		if not cls._HAS_API:
+			return {}
 		if not video_ids and not track_uris:
 			return {}
 		try:
@@ -125,7 +135,7 @@ class YTMostReplayedAPI:
 	@classmethod
 	async def get_backend_version(cls) -> dict | None:
 		"""バックエンド API と解析ワーカーのバージョンを取得する (未設定・失敗時は None)"""
-		if not getenv("BACKEND_API_URL", "").strip():
+		if not cls._HAS_API:
 			return None
 		try:
 			res = await cls.cl.get(
@@ -150,6 +160,8 @@ class YTMostReplayedAPI:
 	@classmethod
 	async def get_analysis_status(cls, urls: list[str], *, timeout_seconds: float = 2) -> dict | None:
 		"""サビ解析の完了状況を取得する (失敗時は None)"""
+		if not cls._HAS_API:
+			return None
 		valid_urls = [url for url in urls if is_youtube_url(url)]
 		if not valid_urls:
 			return None
