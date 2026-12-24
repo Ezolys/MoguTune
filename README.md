@@ -363,6 +363,10 @@ docker compose -f compose.lavalink.yml up -d --build
 
 Lavalink のポート (デフォルト: `2333`) には Bot サーバーから接続できるようにし、外部からは接続できないようにファイアウォール等で制限してください。
 
+> [!IMPORTANT]
+> Bot と Lavalink / Backend API の通信がサーバー間のネットワークを通る場合、平文のままではパスワードや Secret を盗み見される可能性があります。
+> 既定では非ループバック宛の平文接続で起動できなくなっているため、`LAVALINK_SECURE=true` に設定した上で TLS (リバースプロキシ等) を経由して接続するか、VPN (Tailscale 等) など経路が暗号化され信頼できる場合のみ `LAVALINK_ALLOW_INSECURE=true` / `BACKEND_ALLOW_INSECURE=true` を明示的に設定してください。
+
 
 ### ローカルで実行する (開発者向け)
 

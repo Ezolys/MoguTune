@@ -24,6 +24,8 @@ services:
       LAVALINK_PORT: ${LAVALINK_PORT:-2333}
       LAVALINK_PASSWORD: ${LAVALINK_SERVER_PASSWORD:?error}
       LAVALINK_SECURE: ${LAVALINK_SECURE:-false}
+      # 同一ホスト内 (docker ネットワーク) での平文接続を許可する。別サーバー構成では設定しないこと
+      LAVALINK_ALLOW_INSECURE: ${LAVALINK_ALLOW_INSECURE:-true}
       LAVALINK_LABEL: ${LAVALINK_LABEL:-lavalink}
 
       # SFX URL or File Path (Full Path) [Option]
@@ -35,6 +37,7 @@ services:
       # Backend API URL and Secret [Option]
       BACKEND_API_URL: ${BACKEND_API_URL}
       BACKEND_API_SECRET: ${BACKEND_API_SECRET}
+      BACKEND_ALLOW_INSECURE: ${BACKEND_ALLOW_INSECURE:-}
 
       # Loudness Normalization [Option]
       NORMALIZE_ENABLED: ${NORMALIZE_ENABLED:-true}

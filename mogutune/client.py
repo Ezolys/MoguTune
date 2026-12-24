@@ -3,9 +3,11 @@ import json
 import logging
 import math
 import os
+import sys
 import traceback
 from asyncio import sleep, wait_for
 from os import getenv
+from urllib.parse import urlparse
 
 import discord
 import sonolink
@@ -25,6 +27,43 @@ from mogutune.storage import storage
 setup_logging()
 logger = logging.getLogger(__name__)
 
+_LOOPBACK_HOSTS = {"localhost", "::1"}
+
+
+def _is_loopback_host(host: str) -> bool:
+	"""ホストが同一ホスト内 (ループバック) かどうかを返す"""
+	host = host.strip("[]").lower()
+	return host in _LOOPBACK_HOSTS or host.startswith("127.")
+
+
+def _insecure_allowed(var: str) -> bool:
+	"""平文接続の明示的な許可 (オプトアウト) を確認する"""
+	return getenv(var, "false").lower() == "true"
+
+
+def _validate_transport_security() -> None:
+	"""起動時に転送経路の平文設定を検証する (非ループバック先への平文送信は明示的な許可が必要)"""
+	# Lavalink: LAVALINK_PASSWORD や API/WebSocket 通信を平文で送信しない
+	lavalink_host = getenv("LAVALINK_HOST", "localhost")
+	secure = getenv("LAVALINK_SECURE", "false").lower() == "true"
+	if not secure and not _is_loopback_host(lavalink_host) and not _insecure_allowed("LAVALINK_ALLOW_INSECURE"):
+		logger.critical("LAVALINK_HOST=%s への平文接続は既定で許可されていません。", lavalink_host)
+		logger.critical(
+			"TLS を有効化する (LAVALINK_SECURE=true) か、経路が暗号化され信頼できる場合のみ LAVALINK_ALLOW_INSECURE=true を設定してください。"
+		)
+		sys.exit(1)
+
+	# Backend API: BACKEND_API_SECRET を平文で送信しない
+	backend_url = getenv("BACKEND_API_URL", "").strip()
+	if backend_url:
+		parsed = urlparse(backend_url)
+		if parsed.scheme == "http" and not _is_loopback_host(parsed.hostname or "") and not _insecure_allowed("BACKEND_ALLOW_INSECURE"):
+			logger.critical("BACKEND_API_URL=%s への平文接続は既定で許可されていません。", backend_url)
+			logger.critical(
+				"https:// の URL を指定するか、経路が暗号化され信頼できる場合のみ BACKEND_ALLOW_INSECURE=true を設定してください。"
+			)
+			sys.exit(1)
+
 
 class Bot(commands.Bot):
 	def __init__(self, *args, **kwargs) -> None:
@@ -39,6 +78,7 @@ class Bot(commands.Bot):
 		# Lavalink (SonoLink)
 		self.sl_client: sonolink.Client = sonolink.Client(self, framework="pycord")
 		self.sl_started = False
+		_validate_transport_security()
 		self._register_lavalink_node()
 
 	def _register_lavalink_node(self) -> None:
