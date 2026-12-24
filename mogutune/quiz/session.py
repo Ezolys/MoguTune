@@ -241,6 +241,8 @@ class QuizSession:
 	"""フィードバック用 YouTube 動画ID解決のタイムアウト (秒)"""
 	TRACK_LINK_RESOLVE_TIMEOUT_SECONDS: float = 2.0
 	"""結果表示のリンクボタン用URL解決のタイムアウト (秒)"""
+	RESOLVE_YOUTUBE_TIMEOUT_SECONDS: float = 30.0
+	"""サビ解析・サビ位置取得用 URL 解決のタイムアウト (秒)。スタックした検索で準備やフッター更新が固まるのを防ぐ"""
 	ANALYSIS_STATUS_FAILED_THRESHOLD: int = 2
 	"""サビ解析状況の取得失敗を「取得できませんでした」と確定するまでの連続失敗回数"""
 	analysis_state: str = "unknown"
@@ -970,7 +972,11 @@ class QuizSession:
 
 	async def resolve_youtube_track_uri(self, track: SonoPlayable) -> str | None:
 		"""トラックのYouTube URLを解決する (本体は track_adapter.resolve_youtube_url に移動)"""
-		return await resolve_youtube_url(track)
+		try:
+			return await asyncio.wait_for(resolve_youtube_url(track), timeout=self.RESOLVE_YOUTUBE_TIMEOUT_SECONDS)
+		except TimeoutError:
+			logger.debug("YouTube URL の解決がタイムアウトしました")
+			return None
 
 	async def resolve_track_link_url(self, track: SonoPlayable | None) -> str | None:
 		"""結果表示のリンクボタンに使える http(s) URL を返す"""
@@ -994,7 +1000,11 @@ class QuizSession:
 		"""トラックのサビ解析が完了しているかを返す (YouTube に解決できない・取得失敗時は None)"""
 		if track is None:
 			return None
-		uri = await resolve_youtube_url(track)
+		try:
+			uri = await asyncio.wait_for(resolve_youtube_url(track), timeout=self.RESOLVE_YOUTUBE_TIMEOUT_SECONDS)
+		except TimeoutError:
+			logger.debug("サビ解析状況確認用のURL解決がタイムアウトしました")
+			return None
 		if not is_youtube_url(uri):
 			return None
 		status = await YTMostReplayedAPI.get_analysis_status([uri])
@@ -1031,7 +1041,10 @@ class QuizSession:
 		target_tracks = [track for track in (self.q_tracks if tracks is None else tracks) or [] if track.uri is not None]
 		if not target_tracks:
 			return []
-		resolved = await asyncio.gather(*(resolve_youtube_url(track) for track in target_tracks), return_exceptions=True)
+		resolved = await asyncio.gather(
+			*(asyncio.wait_for(resolve_youtube_url(track), timeout=self.RESOLVE_YOUTUBE_TIMEOUT_SECONDS) for track in target_tracks),
+			return_exceptions=True,
+		)
 		return [url for url in resolved if isinstance(url, str) and is_youtube_url(url)]
 
 	async def _get_chorus_position_or_none(self, track: SonoPlayable) -> int | None:
