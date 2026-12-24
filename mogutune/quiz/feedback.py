@@ -16,8 +16,10 @@ from mogutune.text_safety import escape_markdown
 
 logger = logging.getLogger(__name__)
 
-FEEDBACK_COOLDOWN_SECONDS = 30.0
-"""同一ユーザーのフィードバック送信間隔 (秒)"""
+FEEDBACK_RATE_WINDOW_SECONDS = 30.0
+"""フィードバック送信のレート制限ウィンドウ (秒)"""
+FEEDBACK_RATE_MAX = 5
+"""同一ユーザーがウィンドウ内に送信できる最大回数"""
 _FEEDBACK_RATE_MAP_MAX = 1024
 FEEDBACK_DIRECT_MAX = 25
 """モーダル内のドロップダウンに直接表示できる最大問題数 (Discord の Select 上限)"""
@@ -25,8 +27,8 @@ FEEDBACK_PAGE_SIZE = 25
 """問題選択ビューの1ページあたりの問題数"""
 _OPTION_LABEL_MAX_LENGTH = 100
 """SelectOption のラベル最大文字数"""
-_last_feedback_at: dict[int, float] = {}
-"""ユーザーID → 最後にフィードバックを送信した時刻 (time.monotonic)"""
+_last_feedback_at: dict[int, list[float]] = {}
+"""ユーザーID → ウィンドウ内のフィードバック送信時刻 (time.monotonic)"""
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,22 @@ def _find_track(tracks: list[FeedbackTrack], number: int) -> FeedbackTrack | Non
 		if track.number == number:
 			return track
 	return None
+
+
+def _feedback_rate_ok(user_id: int) -> bool:
+	"""フィードバックのレート制限を判定し、許可なら送信時刻を記録して True を返す"""
+	now = time.monotonic()
+	recent = [ts for ts in _last_feedback_at.get(user_id, []) if now - ts < FEEDBACK_RATE_WINDOW_SECONDS]
+	if len(recent) >= FEEDBACK_RATE_MAX:
+		_last_feedback_at[user_id] = recent
+		return False
+	recent.append(now)
+	_last_feedback_at[user_id] = recent
+	if len(_last_feedback_at) > _FEEDBACK_RATE_MAP_MAX:
+		for uid, timestamps in list(_last_feedback_at.items()):
+			if not timestamps or now - timestamps[-1] >= FEEDBACK_RATE_WINDOW_SECONDS:
+				del _last_feedback_at[uid]
+	return True
 
 
 async def _send_error(interaction: discord.Interaction, description: str) -> None:
@@ -172,16 +190,9 @@ class QuizFeedbackModal(discord.ui.DesignerModal):
 				await _send_error(interaction, t("view.q.feedback.failed"))
 				return
 
-			now = time.monotonic()
-			last = _last_feedback_at.get(user.id)
-			if last is not None and now - last < FEEDBACK_COOLDOWN_SECONDS:
+			if not _feedback_rate_ok(user.id):
 				await _send_error(interaction, t("view.q.feedback.cooldown"))
 				return
-			if len(_last_feedback_at) > _FEEDBACK_RATE_MAP_MAX:
-				for uid, ts in list(_last_feedback_at.items()):
-					if now - ts >= FEEDBACK_COOLDOWN_SECONDS:
-						del _last_feedback_at[uid]
-			_last_feedback_at[user.id] = now
 
 			payload = {
 				"type": report_type,
@@ -307,3 +318,24 @@ class QuizFeedbackQuestionSelectView(discord.ui.DesignerView):
 		if self.page < self.total_pages - 1:
 			self.page += 1
 		await self._show_page(interaction)
+
+
+if __name__ == "__main__":
+	# 5回連続は許可、6回目は拒否される
+	_last_feedback_at.clear()
+	assert all(_feedback_rate_ok(1) for _ in range(FEEDBACK_RATE_MAX))  # noqa: S101
+	assert not _feedback_rate_ok(1)  # noqa: S101
+	# ユーザーごとに独立している
+	assert _feedback_rate_ok(2)  # noqa: S101
+	# ウィンドウ経過後は再び許可される
+	_last_feedback_at[1] = [time.monotonic() - FEEDBACK_RATE_WINDOW_SECONDS - 1.0] * FEEDBACK_RATE_MAX
+	assert _feedback_rate_ok(1)  # noqa: S101
+	# マップ上限超過時に古いエントリが掃除される
+	_last_feedback_at.clear()
+	_old = time.monotonic() - FEEDBACK_RATE_WINDOW_SECONDS - 1.0
+	for _uid in range(_FEEDBACK_RATE_MAP_MAX + 1):
+		_last_feedback_at[_uid] = [_old]
+	assert _feedback_rate_ok(99999)  # noqa: S101
+	assert len(_last_feedback_at) == 1  # noqa: S101
+	_last_feedback_at.clear()
+	print("feedback self-check passed")  # noqa: T201
