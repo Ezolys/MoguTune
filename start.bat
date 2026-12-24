@@ -5,23 +5,23 @@ cd /d "%~dp0"
 
 if not exist "core\pyproject.toml" (
 	if exist ".git" (
-		echo core サブモジュールを取得しています...
+		echo Fetching core submodule...
 		git submodule update --init --recursive
 		if errorlevel 1 goto :error
 	) else (
-		echo エラー: core サブモジュールが見つかりません。
-		echo ZIP ダウンロードには core が含まれないため、Git でクローンするか core を手動で配置してください。
+		echo Error: core submodule not found.
+		echo ZIP downloads do not include core. Clone with Git or place MoguTune-Core in the core folder.
 		echo   git clone --recurse-submodules https://github.com/Ezolys/MoguTune.git
-		echo   または https://github.com/Ezolys/MoguTune-Core を core フォルダに配置してください。
+		echo   or extract https://github.com/Ezolys/MoguTune-Core into the core folder.
 		goto :error
 	)
 )
 if not exist "core\pyproject.toml" (
-	echo エラー: core サブモジュールの取得に失敗しました。
+	echo Error: failed to fetch core submodule.
 	goto :error
 )
 
-rem tools/launch.py の UV_VERSION と合わせる
+rem Keep in sync with UV_VERSION in tools/launch.py
 set "UV_VERSION=0.13.5"
 set "RUNTIME_DIR=%~dp0runtime"
 set "UV_DIR=%RUNTIME_DIR%\uv"
@@ -32,7 +32,7 @@ set "UV_CACHE_DIR=%RUNTIME_DIR%\uv-cache"
 set "UV_PYTHON_INSTALL_DIR=%RUNTIME_DIR%\python"
 
 if not exist "%UV_EXE%" (
-	echo uv %UV_VERSION% を取得しています...
+	echo Fetching uv %UV_VERSION%...
 	if not exist "%RUNTIME_DIR%\downloads" mkdir "%RUNTIME_DIR%\downloads"
 	curl.exe -L --fail --retry 3 -o "%RUNTIME_DIR%\downloads\%UV_ZIP_NAME%" "%UV_ZIP_URL%"
 	if errorlevel 1 goto :error
@@ -40,7 +40,7 @@ if not exist "%UV_EXE%" (
 	if errorlevel 1 goto :error
 )
 
-echo Python 3.13 と依存関係を準備しています...
+echo Preparing Python 3.13 and dependencies...
 "%UV_EXE%" sync
 if errorlevel 1 goto :error
 
@@ -50,6 +50,6 @@ exit /b 0
 
 :error
 echo.
-echo 起動に失敗しました。上のメッセージを確認してください。
+echo Failed to start. Check the message above.
 pause
 exit /b 1
