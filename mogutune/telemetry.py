@@ -74,23 +74,28 @@ def _normalized_host(url: str) -> str | None:
 	return host
 
 
+def _host_is(host: str, domain: str) -> bool:
+	"""ホストがドメインそのものかそのサブドメインかを判定する (evilspotify.com 等の見た目だけのドメインを弾く)"""
+	return host == domain or host.endswith(f".{domain}")
+
+
 def playlist_source(query: str) -> str:
 	"""プレイリスト URL の配信元名を返す (URL でない検索クエリは "search")"""
 	host = _normalized_host(query.strip())
 	if host is None:
 		return "search"
-	if host.endswith("spotify.com"):
+	if _host_is(host, "spotify.com"):
 		return "spotify"
 	if host in {"youtube.com", "youtu.be", "youtube-nocookie.com"}:
 		return "youtube"
-	if host.endswith("soundcloud.com"):
+	if _host_is(host, "soundcloud.com"):
 		return "soundcloud"
 	return host
 
 
 def _spotify_playlist_key(host: str, parsed: ParseResult) -> str | None:
 	"""Spotify のプレイリスト/アルバム URL から正規化キーを返す"""
-	if not host.endswith("spotify.com"):
+	if not _host_is(host, "spotify.com"):
 		return None
 	parts = [part for part in parsed.path.split("/") if part]
 	if len(parts) >= 2 and parts[-2] in {"playlist", "album"}:  # noqa: PLR2004
@@ -501,6 +506,10 @@ if __name__ == "__main__":
 	assert playlist_source("https://open.spotify.com/playlist/ABC") == "spotify"  # noqa: S101
 	assert playlist_source("https://music.youtube.com/playlist?list=PL") == "youtube"  # noqa: S101
 	assert playlist_source("https://soundcloud.com/a/sets/b") == "soundcloud"  # noqa: S101
+	assert playlist_source("https://evilspotify.com/playlist/ABC") == "evilspotify.com"  # noqa: S101
+	assert playlist_source("https://open.evilspotify.com/a") == "open.evilspotify.com"  # noqa: S101
+	assert playlist_source("https://open.spotify.com.evil.net/playlist/ABC") == "open.spotify.com.evil.net"  # noqa: S101
+	assert _spotify_playlist_key("open.evilspotify.com", urlparse("https://open.evilspotify.com/playlist/ABC")) is None  # noqa: S101
 	assert playlist_source("アニソン") == "search"  # noqa: S101
 	assert track_key(isrc=" jp123 ", source="spotify", uri="spotify:track:x", identifier=None) == "isrc:JP123"  # noqa: S101
 	assert (  # noqa: S101

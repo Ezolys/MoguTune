@@ -24,7 +24,10 @@ MAX_BACKEND_TEXT_CHARS = 1024
 
 def _version_text(version: object) -> str:
 	"""バージョン値を表示用に整形する (未取得は Unknown)"""
-	return f"`v{version}`" if isinstance(version, str) and version else "Unknown"
+	if isinstance(version, str) and version:
+		# 外部サービス由来の値のため、コードスパン内でのインジェクションを防ぐ (pycord に escape_inline_code はない)
+		return f"`v{version.replace('`', 'ˋ')}`"
+	return "Unknown"
 
 
 def _format_api_lines(result: dict | None) -> list[str]:
@@ -112,6 +115,7 @@ def _self_check() -> None:
 	assert _version_text(None) == "Unknown"  # noqa: S101
 	assert _version_text("") == "Unknown"  # noqa: S101
 	assert _version_text("1.2.3") == "`v1.2.3`"  # noqa: S101
+	assert _version_text("1`2") == "`v1ˋ2`"  # noqa: S101
 	assert _format_api_lines(None) == ["- Backend API: Unknown", "- CA Worker: Unknown"]  # noqa: S101
 	assert _format_api_lines({"api": "0.6.1", "worker": {"version": "0.6.1", "online": True}}) == [  # noqa: S101
 		"- Backend API: `v0.6.1`",

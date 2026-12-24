@@ -57,8 +57,8 @@ class GuildSettingsManager:
 		logger.debug("ギルド設定を取得: %d", guild_id)
 		doc = await storage.get_guild_settings(guild_id)
 		settings = GuildSettings.from_doc(doc)
-		self.settings[guild_id] = settings
-		return settings
+		# await 中に set() が完了していた場合はそちらを優先し、古い読み取りでキャッシュを上書きしない
+		return self.settings.setdefault(guild_id, settings)
 
 	async def set(self, guild_id: int, **kwargs: object) -> GuildSettings:
 		"""ギルド設定を更新する (未知のキーは ValueError)"""

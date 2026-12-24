@@ -15,8 +15,9 @@ def _sanitize_log_text(text: str) -> str:
 class SanitizingFormatter(logging.Formatter):
 	"""メッセージ中の改行・制御文字をエスケープするフォーマッタ"""
 
-	def formatMessage(self, record: logging.LogRecord) -> str:  # noqa: N802
-		return _sanitize_log_text(super().formatMessage(record))
+	def format(self, record: logging.LogRecord) -> str:
+		# 例外トレースバック・スタック情報は formatMessage を通らず出力に結合されるため、整形後の全体に適用する
+		return _sanitize_log_text(super().format(record))
 
 
 def setup_logging(console_level: int = logging.INFO, file_level: int = logging.DEBUG) -> None:
@@ -73,4 +74,20 @@ def setup_logging(console_level: int = logging.INFO, file_level: int = logging.D
 
 if __name__ == "__main__":
 	assert _sanitize_log_text("a\nb\r\x1b[31m") == "a\\nb\\r\\x1b[31m"  # noqa: S101
+	# 例外トレースバックも含めてサニタイズされること
+	_error = ValueError("x\ny\x1b[31m")
+	_record = logging.LogRecord(
+		"t",
+		logging.ERROR,
+		__file__,
+		1,
+		"boom\nnewline",
+		args=(),
+		exc_info=(ValueError, _error, _error.__traceback__),
+		func=None,
+		sinfo=None,
+	)
+	_formatted = SanitizingFormatter().format(_record)
+	assert "\n" not in _formatted  # noqa: S101
+	assert "\x1b" not in _formatted  # noqa: S101
 	print("logger self-check passed")  # noqa: T201
