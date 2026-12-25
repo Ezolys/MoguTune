@@ -13,6 +13,8 @@ class App:
 	DEVELOPER_NAME: str = "Milkeyyy"
 	DEVELOPER_WEBSITE_URL: str = "https://milkeyyy.com"
 	DEVELOPER_TWITTER_URL: str = "https://twitter.com/Milkeyyy_53"
+	WEBSITE_URL: str = "https://mogutune.ezolys.com"
+	REPOSITORY_URL: str = "https://github.com/Ezolys/MoguTune"
 
 	_git_commit_hash: str | None = None
 

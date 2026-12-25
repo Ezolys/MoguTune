@@ -101,7 +101,7 @@ async def collect_backend_lines(nodes: list[sonolink.Node]) -> list[str]:
 		_fetch_lavalink_lines(nodes),
 		_fetch_dashboard_line(),
 	)
-	return [*api_lines, *lavalink_lines, dashboard_line]
+	return [*api_lines, dashboard_line, *lavalink_lines]
 
 
 def _self_check() -> None:

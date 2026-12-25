@@ -13,7 +13,7 @@ from mogutune import leaderboard
 from mogutune.about import collect_backend_lines, format_backend_field
 from mogutune.app import App
 from mogutune.client import client
-from mogutune.components import PanelTemplates, link_button, panel_view
+from mogutune.components import PanelTemplates, panel_view
 from mogutune.debug_logger import DebugLogger
 from mogutune.quiz import quiz_session_manager
 from mogutune.quiz.results import LIST_MAX_CHARS, rank_icon, truncate_lines
@@ -41,22 +41,18 @@ class GeneralCommands(discord.Cog):
 			description = (
 				f"**Version**\n`{App.VERSION_STRING}` (`{App.get_git_commit_hash()[0:7]}`)\n\n"
 				f"**Backends**\n{format_backend_field(await collect_backend_lines(list(client.sl_client.nodes)))}\n\n"
+				"**Links**\n"
+				f"- [Website]({App.WEBSITE_URL})\n"
+				f"- [Repository]({App.REPOSITORY_URL})\n\n"
 				"**Developer**\n"
-				f"- {App.DEVELOPER_NAME}"
+				f"- {App.DEVELOPER_NAME}\n"
+				f"  - [Website]({App.DEVELOPER_WEBSITE_URL})\n"
+				f"  - [Twitter]({App.DEVELOPER_TWITTER_URL})"
 			)
 			panel = PanelTemplates.info(title=App.NAME, description=description, icon="", colour=discord.Colour.blue())
 			panel.thumbnail_url = client.user.display_avatar.url
 			panel.footer = App.COPYRIGHT
-			buttons = [
-				button
-				for button in (
-					link_button("Website", App.DEVELOPER_WEBSITE_URL),
-					link_button("Twitter", App.DEVELOPER_TWITTER_URL),
-				)
-				if button is not None
-			]
-			controls = [discord.ui.ActionRow(*buttons)] if buttons else []
-			await ctx.respond(view=panel_view(panel, controls=controls))
+			await ctx.respond(view=panel_view(panel))
 		except Exception:
 			logger.error(traceback.format_exc())
 			await ctx.respond(
