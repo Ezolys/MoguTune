@@ -2,6 +2,12 @@ FROM python:3.13-slim-bookworm
 
 WORKDIR /code
 
+# glib の断片化・arena 膨張を抑える (メモリ消費削減)
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends libjemalloc2 \
+	&& rm -rf /var/lib/apt/lists/*
+ENV LD_PRELOAD=libjemalloc.so.2
+
 COPY ./requirements.txt /code/requirements.txt
 COPY core/ /code/core/
 
@@ -13,5 +19,6 @@ COPY mogutune/storage/*.py /code/mogutune/storage/
 COPY mogutune/cogs/commands/*.py /code/mogutune/cogs/commands/
 COPY mogutune/quiz/*.py /code/mogutune/quiz/
 COPY pyproject.toml /code/
+COPY THIRD_PARTY_NOTICES.md /code/
 
 CMD ["python", "/code/main.py"]

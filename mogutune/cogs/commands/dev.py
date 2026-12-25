@@ -7,39 +7,48 @@ from pycord.localizer import t
 
 from mogutune import maintenance
 from mogutune.client import client
-from mogutune.embeds import EmbedsTemplates
+from mogutune.components import (
+	MAX_COMPONENTS,
+	MAX_TEXT_DISPLAY_CHARS,
+	Panel,
+	PanelTemplates,
+	panel_container,
+	panel_view,
+	text_display_length,
+	truncate_text,
+)
 
 logger = logging.getLogger(__name__)
 
 
-async def build_node_embed(label: str, node: sonolink.Node) -> discord.Embed:
-	"""単一ノードの情報 Embed を生成する"""
-	emb = discord.Embed(title=f"Node: {label}")
+async def build_node_panel(label: str, node: sonolink.Node) -> Panel:
+	"""単一ノードの情報パネルを生成する"""
+	lines: list[str] = []
 	if node.is_connected:
 		status = "🟢 Connected"
 	elif node.is_connecting:
 		status = "🟡 Connecting"
 	else:
 		status = "🔴 Disconnected"
-	emb.add_field(name="Status", value=status, inline=True)
-	emb.add_field(name="URI", value=f"`{node.uri}`", inline=True)
+	lines.append(f"**Status**: {status}")
+	lines.append(f"**URI**: `{node.uri}`")
 
 	# /info エンドポイントからバージョン・ソース・プラグイン一覧を取得
 	try:
 		info = await node.fetch_info()
-		emb.add_field(name="Lavalink Version", value=f"v{info.version.semver}", inline=True)
+		lines.append(f"**Lavalink Version**: v{info.version.semver}")
 		if info.source_managers:
-			emb.add_field(name="Sources", value="`" + "`, `".join(info.source_managers) + "`", inline=False)
+			lines.append("**Sources**: `" + "`, `".join(info.source_managers) + "`")
 		if info.plugins:
-			plugin_lines = [f"{p.name} v{p.version}" for p in info.plugins]
-			emb.add_field(name="Plugins", value="\n".join(plugin_lines), inline=False)
+			plugin_lines = [f"- {p.name} v{p.version}" for p in info.plugins]
+			lines.append("**Plugins**\n" + "\n".join(plugin_lines))
 	except Exception:
 		logger.warning("Failed to fetch /info for node %s", label)
 
 	# プレイヤー数
 	try:
 		players = await node.fetch_players()
-		emb.add_field(name="Players", value=str(len(players)), inline=True)
+		lines.append(f"**Players**: {len(players)}")
 	except Exception:
 		logger.warning("Failed to fetch players for node %s", label)
 
@@ -54,14 +63,41 @@ async def build_node_embed(label: str, node: sonolink.Node) -> discord.Embed:
 		mem_used = stats.memory.used / 1024 / 1024
 		mem_alloc = stats.memory.allocated / 1024 / 1024
 
-		emb.add_field(name="Playing", value=f"{stats.playing_players}/{stats.players}", inline=True)
-		emb.add_field(name="Memory", value=f"{mem_used:.1f} / {mem_alloc:.1f} MB", inline=True)
+		lines.append(f"**Playing**: {stats.playing_players}/{stats.players}")
+		lines.append(f"**Memory**: {mem_used:.1f} / {mem_alloc:.1f} MB")
 		cpu = stats.cpu
 		cpu_value = f"{cpu.cores} cores | sys: {cpu.system_load * 100:.1f}% | ll: {cpu.lavalink_load * 100:.1f}%"
-		emb.add_field(name="CPU", value=cpu_value, inline=False)
-		emb.add_field(name="Uptime", value=f"{uptime_h}h {uptime_m}m", inline=True)
+		lines.append(f"**CPU**: {cpu_value}")
+		lines.append(f"**Uptime**: {uptime_h}h {uptime_m}m")
 
-	return emb
+	return Panel(title=f"Node: {label}", description="\n".join(lines))
+
+
+def _build_node_containers(panels: list[Panel]) -> list[discord.ui.Container]:
+	"""ノードパネルをコンポーネント数・合計文字数の上限内でコンテナ一覧にする"""
+	containers: list[discord.ui.Container] = []
+	remaining = MAX_TEXT_DISPLAY_CHARS
+	for panel in panels:
+		if len(containers) >= MAX_COMPONENTS // 2 or remaining <= 0:
+			break
+		container = panel_container(panel)
+		text_len = text_display_length([container.to_component_dict()])
+		if text_len > remaining:
+			probe = panel.copy()
+			probe.description = ""
+			fixed = text_display_length([panel_container(probe).to_component_dict()])
+			separator = 2 if panel.title and panel.description else 0
+			budget = remaining - fixed - separator
+			if budget <= 0:
+				break
+			panel.description = truncate_text(panel.description, budget)
+			container = panel_container(panel)
+			text_len = text_display_length([container.to_component_dict()])
+			if text_len > remaining:
+				break
+		containers.append(container)
+		remaining -= text_len
+	return containers
 
 
 class DevCommands(discord.Cog):
@@ -88,24 +124,25 @@ class DevCommands(discord.Cog):
 
 		nodes = {n.id: n for n in client.sl_client.nodes}
 		if not nodes:
-			await ctx.followup.send(embed=EmbedsTemplates.error(description="No nodes available"), ephemeral=True)
+			await ctx.followup.send(view=panel_view(PanelTemplates.error(description="No nodes available")), ephemeral=True)
 			return
 
 		# ノード選択
 		if node_label:
 			node = nodes.get(node_label)
 			if not node:
-				await ctx.followup.send(embed=EmbedsTemplates.error(description=f"Node `{node_label}` not found"), ephemeral=True)
+				await ctx.followup.send(
+					view=panel_view(PanelTemplates.error(description=f"Node `{node_label}` not found")),
+					ephemeral=True,
+				)
 				return
 			target_nodes = {node_label: node}
 		else:
 			target_nodes = nodes
 
-		embeds: list[discord.Embed] = []
-		for label, node in target_nodes.items():
-			embeds.append(await build_node_embed(label, node))
-
-		await ctx.followup.send(embeds=embeds, ephemeral=True)
+		panels = [await build_node_panel(label, node) for label, node in target_nodes.items()]
+		containers = _build_node_containers(panels)
+		await ctx.followup.send(view=discord.ui.DesignerView(*containers), ephemeral=True)
 
 	@commands.slash_command()
 	@commands.is_owner()
@@ -118,7 +155,10 @@ class DevCommands(discord.Cog):
 		"""メンテナンスモードを切り替える (クイズの開始を停止する)"""
 		await maintenance.set_state(enabled=enabled, updated_by=f"discord:{ctx.user.id}", message=message)
 		state_text = t("cmd.maintenance.on") if enabled else t("cmd.maintenance.off")
-		await ctx.respond(embed=EmbedsTemplates.success(description=t("cmd.maintenance.updated", state_text)), ephemeral=True)
+		await ctx.respond(
+			view=panel_view(PanelTemplates.success(description=t("cmd.maintenance.updated", state_text))),
+			ephemeral=True,
+		)
 
 
 def setup(bot: discord.Bot) -> None:

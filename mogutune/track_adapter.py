@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import traceback
 from dataclasses import dataclass
 
 import sonolink
@@ -11,7 +10,9 @@ from sonolink.models import Playable as SonoPlayable
 from sonolink.models import Playlist as SonoPlaylist
 from sonolink.models import SearchResult
 
+from mogutune.chorus import YTMostReplayedAPI
 from mogutune.client import client
+from mogutune.url_utils import youtube_video_id_from_url
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,8 @@ class TrackCollection:
 	tracks: list[SonoPlayable]
 	name: str
 	plugin_info: dict | None = None
+	artwork: str | None = None
+	"""プレイリスト/アルバムのジャケット画像 URL"""
 
 
 def to_core_track(track: SonoPlayable) -> CoreTrack:
@@ -50,17 +53,14 @@ def to_core_tracks(tracks: list[SonoPlayable]) -> list[CoreTrack]:
 	return [to_core_track(t) for t in tracks]
 
 
-def to_sono_track(core_track: CoreTrack, source_tracks: list[SonoPlayable]) -> SonoPlayable | None:
-	"""core.Track を URI で元の sonolink.Playable へ引き戻す (見つからない場合は None)"""
-	for track in source_tracks:
-		if track.uri is not None and track.uri == core_track.uri:
-			return track
-	return None
-
-
 def to_sono_tracks(core_tracks: list[CoreTrack], source_tracks: list[SonoPlayable]) -> list[SonoPlayable]:
 	"""core.Track の一覧を URI で元の sonolink.Playable の一覧へ引き戻す"""
-	return [t for t in (to_sono_track(c, source_tracks) for c in core_tracks) if t is not None]
+	# URI → Playable の索引で O(N²) の全件走査を避ける (大規模プレイリストでイベントループを塞がないため)
+	by_uri: dict[str, SonoPlayable] = {}
+	for track in source_tracks:
+		if track.uri is not None and track.uri not in by_uri:
+			by_uri[track.uri] = track
+	return [t for t in (by_uri.get(c.uri) for c in core_tracks) if t is not None]
 
 
 def unpack_search(result: SearchResult) -> SonoPlayable | list[SonoPlayable] | SonoPlaylist | None:
@@ -68,6 +68,72 @@ def unpack_search(result: SearchResult) -> SonoPlayable | list[SonoPlayable] | S
 	if result.is_error() or result.is_empty() or result.result is None:
 		return None
 	return result.result
+
+
+def is_youtube_music_track(track: SonoPlayable) -> bool:
+	"""YouTube Music の楽曲動画 (曲名とアーティスト名が分離されているトラック) かどうかを返す"""
+	if track.source_name != "youtube":
+		return False
+	_plugin_info = getattr(track.data, "plugin_info", None)
+	if not isinstance(_plugin_info, dict):
+		return False
+	_video_type = _plugin_info.get("musicVideoType")
+	return isinstance(_video_type, str) and _video_type != "MUSIC_VIDEO_TYPE_UGC"
+
+
+_TITLE_OVERRIDES_MAX = 4096
+_title_overrides: dict[str, tuple[str, str | None]] = {}
+
+
+def _title_lookup_key(track: SonoPlayable) -> str | None:
+	"""楽曲名上書きの参照キーを返す (YouTube は動画ID、それ以外は曲 URI)"""
+	if track.source_name == "youtube":
+		_identifier = getattr(track, "identifier", None)
+		return _identifier if isinstance(_identifier, str) and _identifier else None
+	_uri = getattr(track, "uri", None)
+	return _uri if isinstance(_uri, str) and _uri else None
+
+
+def title_override_for(track: SonoPlayable) -> tuple[str, str | None] | None:
+	"""トラックに対応する手動上書き (曲名, アーティスト名) を返す"""
+	_key = _title_lookup_key(track)
+	if _key is None:
+		return None
+	return _title_overrides.get(_key)
+
+
+async def prefetch_title_overrides(tracks: list[SonoPlayable]) -> None:
+	"""楽曲名の手動上書きをバックエンドから取得してキャッシュする (失敗時は通常表示)"""
+	video_ids: list[str] = []
+	track_uris: list[str] = []
+	keys: list[str] = []
+	for track in tracks:
+		_key = _title_lookup_key(track)
+		if _key is None:
+			continue
+		keys.append(_key)
+		if track.source_name == "youtube":
+			video_ids.append(_key)
+		else:
+			track_uris.append(_key)
+	video_ids = list(dict.fromkeys(video_ids))
+	track_uris = list(dict.fromkeys(track_uris))
+	for _key in keys:
+		_title_overrides.pop(_key, None)
+	if not video_ids and not track_uris:
+		return
+	overrides = await YTMostReplayedAPI.get_title_overrides(video_ids, track_uris)
+	requested = set(video_ids) | set(track_uris)
+	for _key, data in overrides.items():
+		if not isinstance(_key, str) or _key not in requested or not isinstance(data, dict):
+			continue
+		_title = data.get("title")
+		if not isinstance(_title, str) or not _title:
+			continue
+		_artist = data.get("artist")
+		_title_overrides[_key] = (_title, _artist if isinstance(_artist, str) and _artist else None)
+		while len(_title_overrides) > _TITLE_OVERRIDES_MAX:
+			_title_overrides.pop(next(iter(_title_overrides)))
 
 
 _RESOLVE_CACHE_MAX = 1024
@@ -119,8 +185,21 @@ async def resolve_youtube_url(track: SonoPlayable) -> str | None:
 		_resolve_inflight.pop(key, None)
 
 
+def _lava_src_search_queries(isrc: str | None, title: str | None, author: str | None) -> list[tuple[str, bool]]:
+	"""LavaSrc の providers (ytsearch:"%ISRC%" → ytsearch:%QUERY%) と同じ検索クエリを順に返す (クエリ, ISRC 検索か)"""
+	queries: list[tuple[str, bool]] = []
+	if isrc:
+		queries.append((f'"{isrc.replace("-", "")}"', True))
+	_text = (title or "").strip()
+	if author and author != "unknown":
+		_text = f"{_text} {author}".strip()
+	if _text:
+		queries.append((_text, False))
+	return queries
+
+
 async def _resolve_youtube_url_uncached(track: SonoPlayable) -> str | None:
-	"""実際の YouTube 検索 (ISRC → ytmsearch → タイトル検索の順)"""
+	"""実際の YouTube 検索 (再生側 LavaSrc と同じ ISRC → タイトル検索の順)"""
 	# ISRC を取得してみる (ない場合は plugin_info から探す)
 	_isrc = track.isrc
 	if _isrc is None:
@@ -138,19 +217,44 @@ async def _resolve_youtube_url_uncached(track: SonoPlayable) -> str | None:
 
 	logger.info("Searching YouTube for: %s - %s (ISRC: %s)", track.author, track.title, _isrc)
 	try:
-		if _isrc:
-			_found = await _search_first(f'"{_isrc}"', sonolink.TrackSourceType.YOUTUBE_MUSIC)
-		else:
-			_found = await _search_first(f"{track.author} - {track.title}", sonolink.TrackSourceType.YOUTUBE)
-		if _found is not None:
-			logger.info("Found YouTube track: %s", _found.uri)
-			return _found.uri
-		if _isrc:  # ISRC で見つからなかった場合はタイトルで再検索
-			_found = await _search_first(f"{track.author} - {track.title}", sonolink.TrackSourceType.YOUTUBE)
+		for _query, _is_isrc in _lava_src_search_queries(_isrc, track.title, track.author):
+			_found = await _search_first(_query, sonolink.TrackSourceType.YOUTUBE)
 			if _found is not None:
-				logger.info("Found YouTube track (Title): %s", _found.uri)
+				logger.info("Found YouTube track%s: %s", "" if _is_isrc else " (Title)", _found.uri)
 				return _found.uri
 	except Exception:
-		logger.error("Failed to search YouTube track.")
-		logger.error(traceback.format_exc())
+		logger.exception("Failed to search YouTube track.")
 	return None
+
+
+async def resolve_youtube_video_id(track: SonoPlayable) -> str | None:
+	"""トラックの YouTube 動画IDを返す (YouTube は identifier、非 YouTube は解決した URL から抽出)"""
+	if track.source_name == "youtube":
+		_identifier = getattr(track, "identifier", None)
+		if isinstance(_identifier, str) and _identifier:
+			return _identifier
+	_url = await resolve_youtube_url(track)
+	return youtube_video_id_from_url(_url)
+
+
+if __name__ == "__main__":
+	from types import SimpleNamespace
+
+	assert _lava_src_search_queries("JPSR09915082", "ヒトリノ夜", "ポルノグラフィティ") == [  # noqa: S101
+		('"JPSR09915082"', True),
+		("ヒトリノ夜 ポルノグラフィティ", False),
+	]
+	assert _lava_src_search_queries("JP-SR0-99-15082", "ヒトリノ夜", "unknown") == [  # noqa: S101
+		('"JPSR09915082"', True),
+		("ヒトリノ夜", False),
+	]
+	assert _lava_src_search_queries(None, "タイトル", None) == [("タイトル", False)]  # noqa: S101
+	# to_sono_tracks の URI 引き戻し (重複 URI は最初のものを優先、未対応は除外)
+	_sources = [SimpleNamespace(uri="u1"), SimpleNamespace(uri="u2"), SimpleNamespace(uri="u1")]
+	_cores = [
+		CoreTrack(uri="u2", title="t", author="a", source="s"),
+		CoreTrack(uri="u1", title="t", author="a", source="s"),
+		CoreTrack(uri="missing", title="t", author="a", source="s"),
+	]
+	assert [t.uri for t in to_sono_tracks(_cores, _sources)] == ["u2", "u1"]  # noqa: S101
+	print("track_adapter self-check passed")  # noqa: T201

@@ -1,7 +1,7 @@
 import discord
 
 # ロケールキー cmd.play.error.missing_permissions.{name} に対応
-REQUIRED_PERMISSIONS: tuple[str, ...] = ("view_channel", "connect", "speak", "send_messages", "embed_links", "read_message_history")
+REQUIRED_PERMISSIONS: tuple[str, ...] = ("view_channel", "connect", "speak", "send_messages", "read_message_history")
 
 
 def check_missing_permissions(perms: discord.Permissions) -> list[str]:
@@ -29,7 +29,7 @@ if __name__ == "__main__":
 			# result に含まれるものは実際に False であること
 			assert not getattr(perms, name), f"unexpected missing {name} in {result}"  # noqa: S101
 
-	# 全権限なし
+	# 全権限なし (embed_links は V2 コンポーネントでは不要なため不足扱いにならない)
 	_assert_missing(
 		{
 			"view_channel": False,
@@ -39,27 +39,27 @@ if __name__ == "__main__":
 			"embed_links": False,
 			"read_message_history": False,
 		},
-		["view_channel", "connect", "speak", "send_messages", "embed_links", "read_message_history"],
+		["view_channel", "connect", "speak", "send_messages", "read_message_history"],
 	)
-	# 1つだけ不足
+	# 1つだけ不足 (embed_links が False でも不足に含めない)
 	_assert_missing(
 		{
 			"view_channel": True,
 			"connect": False,
 			"speak": True,
 			"send_messages": True,
-			"embed_links": True,
+			"embed_links": False,
 			"read_message_history": True,
 		},
 		["connect"],
 	)
-	# 全てあり
+	# 必須権限が全てあり embed_links のみなし
 	perms_all = discord.Permissions(
 		view_channel=True,
 		connect=True,
 		speak=True,
 		send_messages=True,
-		embed_links=True,
+		embed_links=False,
 		read_message_history=True,
 	)
 	assert check_missing_permissions(perms_all) == [], f"expected no missing, got {check_missing_permissions(perms_all)}"  # noqa: S101

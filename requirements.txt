@@ -17,7 +17,7 @@ anyio==4.16.0 ; sys_platform != 'emscripten'
     # via httpx2
 attrs==26.1.0
     # via aiohttp
-backports-zstd==1.8.1 ; python_full_version < '3.14' and platform_python_implementation == 'CPython' and sys_platform != 'android' and sys_platform != 'ios'
+backports-zstd==1.9.0 ; python_full_version < '3.14' and platform_python_implementation == 'CPython' and sys_platform != 'android' and sys_platform != 'ios'
     # via aiohttp
 brotli==1.2.1 ; platform_python_implementation == 'CPython' and sys_platform != 'android' and sys_platform != 'ios'
     # via aiohttp
@@ -33,7 +33,7 @@ cffi==2.1.1
     #   pynacl
 curl-cffi==0.17.1
     # via sonolink
-davey==0.2.0
+davey==0.2.1
     # via py-cord
 dnspython==2.9.2
     # via pymongo
@@ -49,7 +49,7 @@ httpx2==2.18.1
     # via mogutune
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
-idna==3.21
+idna==3.22
     # via
     #   anyio
     #   httpx2
@@ -58,7 +58,7 @@ msgspec==0.21.1
     # via
     #   py-cord
     #   sonolink
-multidict==7.2.1
+multidict==7.3.0
     # via
     #   aiohttp
     #   yarl
@@ -78,7 +78,7 @@ pycord-localizer==0.2.0
     # via mogutune
 pycparser==3.12 ; implementation_name != 'PyPy'
     # via cffi
-pymongo==4.20.2
+pymongo==4.20.3
     # via
     #   mogutune
     #   mogutune-core

@@ -8,9 +8,11 @@ import argparse
 import ctypes
 import getpass
 import hashlib
+import http.client
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -23,7 +25,12 @@ import urllib.request
 import zipfile
 from ctypes import wintypes
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+	import http.client
+	from io import BufferedWriter
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_DIR = ROOT / "runtime"
@@ -38,6 +45,17 @@ LAVALINK_VERSION = "4.2.2"
 LAVALINK_JAR_URL = f"https://github.com/lavalink-devs/Lavalink/releases/download/{LAVALINK_VERSION}/Lavalink.jar"
 ADOPTIUM_API_URL = "https://api.adoptium.net/v3/assets/latest/17/hotspot?architecture=x64&image_type=jre&os=windows&vendor=eclipse"
 USER_AGENT = "MoguTune-Launcher"
+
+MAX_JSON_BYTES = 10 * 1024 * 1024
+"""JSON レスポンスの上限 (バイト)。異常な応答によるメモリ枯渇を防ぐ"""
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+"""ダウンロードの合計上限 (バイト)。JRE / Lavalink の実サイズを大きく上回る値"""
+DOWNLOAD_TIMEOUT_SECONDS = 600
+"""1ダウンロードあたりの制限時間 (秒)"""
+MAX_ZIP_MEMBERS = 20000
+"""ZIP のエントリ数上限"""
+MAX_ZIP_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024
+"""ZIP の展開後合計サイズ上限"""
 
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
@@ -140,7 +158,32 @@ def ensure_env() -> dict[str, str]:
 			raise RuntimeError(message)
 		write_env_value(ENV_PATH, "TOKEN", token)
 		env["TOKEN"] = token
+	return ensure_lavalink_password(env)
+
+
+def needs_new_lavalink_password(value: str | None) -> bool:
+	"""Lavalink パスワードが未設定または既定値かどうかを返す"""
+	normalized = (value or "").strip()
+	return not normalized or normalized == "youshallnotpass"
+
+
+def ensure_lavalink_password(env: dict[str, str]) -> dict[str, str]:
+	"""Lavalink パスワードが未設定・既定値ならランダム生成して .env に保存する"""
+	if needs_new_lavalink_password(env.get("LAVALINK_PASSWORD")):
+		password = secrets.token_urlsafe(24)
+		write_env_value(ENV_PATH, "LAVALINK_PASSWORD", password)
+		env["LAVALINK_PASSWORD"] = password
+		print("Lavalink のランダムパスワードを .env に生成しました")
 	return env
+
+
+def require_lavalink_password(env: dict[str, str]) -> str:
+	"""Lavalink パスワードを返す (未設定・既定値はエラー)"""
+	password = env.get("LAVALINK_PASSWORD", "").strip()
+	if needs_new_lavalink_password(password):
+		message = "LAVALINK_PASSWORD が設定されていません (.env に強力なパスワードを設定してください)"
+		raise RuntimeError(message)
+	return password
 
 
 def validate_mongo(env: dict[str, str]) -> None:
@@ -221,10 +264,14 @@ def find_java() -> list[str] | None:
 
 
 def fetch_json(url: str) -> Any:
-	"""JSON を取得する"""
+	"""JSON を取得する (応答サイズに上限を設ける)"""
 	request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
 	with urllib.request.urlopen(request, timeout=30) as response:
-		return json.loads(response.read().decode("utf-8"))
+		data = response.read(MAX_JSON_BYTES + 1)
+	if len(data) > MAX_JSON_BYTES:
+		message = f"レスポンスが大きすぎます: {url}"
+		raise RuntimeError(message)
+	return json.loads(data.decode("utf-8"))
 
 
 def sha256_file(path: Path) -> str:
@@ -242,6 +289,24 @@ def _print_progress(label: str, done: int, total: int | None) -> None:
 		print(f"\r  {label}: {percent:5.1f}% ({done / 1e6:.1f}/{total / 1e6:.1f} MB)", end="", flush=True)
 	else:
 		print(f"\r  {label}: {done / 1e6:.1f} MB", end="", flush=True)
+
+
+def _copy_response_to_file(response: http.client.HTTPResponse, file: BufferedWriter, *, label: str, done: int, total: int | None) -> int:
+	"""レスポンスを .part ファイルへコピーする (サイズ・時間上限つき)。書き込み後の合計バイト数を返す"""
+	deadline = time.monotonic() + DOWNLOAD_TIMEOUT_SECONDS
+	while True:
+		chunk = response.read(1024 * 1024)
+		if not chunk:
+			return done
+		done += len(chunk)
+		if done > MAX_DOWNLOAD_BYTES:
+			message = f"{label} のダウンロードサイズが上限 ({MAX_DOWNLOAD_BYTES / 1e6:.0f} MB) を超えました"
+			raise RuntimeError(message)
+		if time.monotonic() > deadline:
+			message = f"{label} のダウンロードが制限時間 ({DOWNLOAD_TIMEOUT_SECONDS} 秒) を超えました"
+			raise RuntimeError(message)
+		file.write(chunk)
+		_print_progress(label, done, total)
 
 
 def download(url: str, dest: Path, *, label: str, checksum: str | None = None) -> None:
@@ -271,16 +336,17 @@ def download(url: str, dest: Path, *, label: str, checksum: str | None = None) -
 			offset = 0
 		total_header = response.headers.get("Content-Length")
 		total = offset + int(total_header) if total_header and total_header.isdigit() else None
+		if total is not None and total > MAX_DOWNLOAD_BYTES:
+			message = f"{label} のダウンロードサイズが上限を超えています"
+			raise RuntimeError(message)
 		mode = "ab" if offset else "wb"
-		done = offset
-		with part.open(mode) as file:
-			while True:
-				chunk = response.read(1024 * 1024)
-				if not chunk:
-					break
-				file.write(chunk)
-				done += len(chunk)
-				_print_progress(label, done, total)
+		try:
+			with part.open(mode) as file:
+				_copy_response_to_file(response, file, label=label, done=offset, total=total)
+		except Exception:
+			# 中断した .part を残さない (次回起動時に空き容量を圧迫しない)
+			part.unlink(missing_ok=True)
+			raise
 	if total is not None:
 		print()
 	part.replace(dest)
@@ -292,10 +358,21 @@ def download(url: str, dest: Path, *, label: str, checksum: str | None = None) -
 		print(f"  {label}: 完了")
 
 
+def validate_zip_members(members: list) -> None:
+	"""ZIP のエントリ数・展開後サイズの上限を検査する (zip bomb 対策)"""
+	if len(members) > MAX_ZIP_MEMBERS:
+		message = f"ZIP のエントリ数が上限 ({MAX_ZIP_MEMBERS}) を超えています"
+		raise RuntimeError(message)
+	if sum(info.file_size for info in members) > MAX_ZIP_UNCOMPRESSED_BYTES:
+		message = f"ZIP の展開後サイズが上限 ({MAX_ZIP_UNCOMPRESSED_BYTES / 1e6:.0f} MB) を超えています"
+		raise RuntimeError(message)
+
+
 def extract_zip(zip_path: Path, dest: Path) -> None:
-	"""ZIP を展開する"""
+	"""ZIP を展開する (エントリ数・展開後サイズの上限を検査する)"""
 	dest.mkdir(parents=True, exist_ok=True)
 	with zipfile.ZipFile(zip_path) as archive:
+		validate_zip_members(archive.infolist())
 		archive.extractall(dest)
 
 
@@ -390,7 +467,7 @@ def write_lavalink_config(env: dict[str, str]) -> None:
 	text = patch_application_yml(
 		source,
 		port=_env_int(env, "LAVALINK_PORT", 2333),
-		password=env.get("LAVALINK_PASSWORD", "").strip() or "youshallnotpass",
+		password=require_lavalink_password(env),
 		client_id=env.get("PLUGINS_LAVASRC_SPOTIFY_CLIENT_ID", ""),
 		client_secret=env.get("PLUGINS_LAVASRC_SPOTIFY_CLIENT_SECRET", ""),
 	)
@@ -453,7 +530,7 @@ def start_lavalink(env: dict[str, str]) -> subprocess.Popen | None:
 		print(f"リモート Lavalink を使用: {host}:{port}")
 		return None
 	if port_open("127.0.0.1", port):
-		password = env.get("LAVALINK_PASSWORD", "").strip() or "youshallnotpass"
+		password = require_lavalink_password(env)
 		if is_lavalink(port, password):
 			print("既存の Lavalink を再利用します")
 			return None
@@ -489,7 +566,7 @@ def start_bot(env: dict[str, str], backend: str) -> subprocess.Popen:
 	local_lavalink = is_local_host(lavalink_host)
 	child_env["LAVALINK_HOST"] = "127.0.0.1" if local_lavalink else lavalink_host
 	child_env["LAVALINK_PORT"] = str(_env_int(env, "LAVALINK_PORT", 2333))
-	child_env["LAVALINK_PASSWORD"] = env.get("LAVALINK_PASSWORD", "").strip() or "youshallnotpass"
+	child_env["LAVALINK_PASSWORD"] = require_lavalink_password(env)
 	if local_lavalink:
 		child_env["LAVALINK_SECURE"] = "false"
 	if backend == "json":
@@ -610,6 +687,16 @@ def _self_check() -> None:
 	assert resolve_backend({}) == "json"  # noqa: S101
 	assert resolve_backend({"DB_URI": "mongodb://127.0.0.1:27017"}) == "mongo"  # noqa: S101
 	assert resolve_backend({"STORAGE_BACKEND": "json", "DB_URI": "mongodb://127.0.0.1:27017"}) == "json"  # noqa: S101
+	assert needs_new_lavalink_password("")  # noqa: S101
+	assert needs_new_lavalink_password("youshallnotpass")  # noqa: S101
+	assert not needs_new_lavalink_password("secret")  # noqa: S101
+	assert require_lavalink_password({"LAVALINK_PASSWORD": "secret"}) == "secret"  # noqa: S101
+	try:
+		require_lavalink_password({})
+	except RuntimeError:
+		pass
+	else:
+		raise AssertionError("empty password must raise")  # noqa: TRY003
 
 	sample = """server:
   port: 2333
@@ -629,6 +716,14 @@ plugins:
 	assert '    password: "secret"' in patched  # noqa: S101
 	assert '      clientId: "cid"' in patched  # noqa: S101
 	assert '      clientSecret: "csecret"' in patched  # noqa: S101
+
+	validate_zip_members([SimpleNamespace(file_size=10)])
+	try:
+		validate_zip_members([SimpleNamespace(file_size=MAX_ZIP_UNCOMPRESSED_BYTES + 1)])
+	except RuntimeError:
+		pass
+	else:
+		raise AssertionError("zip size limit must raise")  # noqa: EM101, TRY003
 	print("launcher self-check passed")  # noqa: T201
 
 

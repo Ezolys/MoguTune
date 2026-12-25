@@ -1,5 +1,6 @@
 # Copyright (c) 2026 Milkeyyy
 
+import asyncio
 import datetime
 import logging
 import traceback
@@ -13,25 +14,29 @@ from sonolink.models import Playable as SonoPlayable
 from sonolink.models import Playlist as SonoPlaylist
 
 from mogutune.client import client
+from mogutune.components import PanelTemplates, panel_container, panel_view
 from mogutune.debug_logger import DebugLogger
-from mogutune.embeds import EmbedsTemplates
 from mogutune.playlists import MAX_PLAYLISTS_PER_GUILD, Playlist
 from mogutune.quiz.results import paginate_lines
 from mogutune.storage import storage
+from mogutune.text_safety import escape_markdown
 from mogutune.track_adapter import unpack_search
 from mogutune.url_query_labels import get_url_autocomplete_choice
 
 logger = logging.getLogger(__name__)
 
 LIST_PAGE_MAX_CHARS = 3800
-"""一覧の1ページあたりの最大文字数 (埋め込み description の上限 4096 に余裕を持たせる)"""
+"""一覧の1ページあたりの最大文字数 (V2 の TextDisplay 合計上限 4000 文字から見出し等の余裕を差し引いた上限)"""
 LIST_PAGE_TIMEOUT_S = 120
 """一覧のページ送りのタイムアウト (秒)"""
 AUTOCOMPLETE_LABEL_MAX = 100
 """オートコンプリートの選択肢ラベルの最大文字数"""
 
+_playlist_add_locks: dict[int, asyncio.Lock] = {}
+"""ギルドごとのプレイリスト追加の直列化ロック (上限・重複チェックと登録の間の競合を防ぐ)"""
 
-class PresetListView(discord.ui.View):
+
+class PresetListView(discord.ui.DesignerView):
 	"""登録済みプレイリスト一覧のページ送り"""
 
 	def __init__(self, pages: list[str], author_id: int) -> None:
@@ -42,36 +47,50 @@ class PresetListView(discord.ui.View):
 
 		self.prev_button = discord.ui.Button(style=discord.ButtonStyle.secondary, emoji="⬅️", disabled=True)
 		self.prev_button.callback = self.prev_button_callback
-		self.page_button = discord.ui.Button(style=discord.ButtonStyle.secondary, label=f"1/{len(pages)}", disabled=True)
+		self.page_button = discord.ui.Button(style=discord.ButtonStyle.secondary, disabled=True)
 		self.next_button = discord.ui.Button(style=discord.ButtonStyle.secondary, emoji="➡️")
 		self.next_button.callback = self.next_button_callback
-		self.add_item(self.prev_button)
-		self.add_item(self.page_button)
-		self.add_item(self.next_button)
+
+		self.container = self._render_container()
+		self.add_item(self.container)
 
 	async def interaction_check(self, interaction: discord.Interaction) -> bool:
 		"""コマンド実行者以外のページ操作を拒否する"""
 		if interaction.user is not None and interaction.user.id == self.author_id:
 			return True
 		await interaction.response.send_message(
-			embed=EmbedsTemplates.error(description=t("cmd.playlist.list.not_author")),
+			view=panel_view(PanelTemplates.error(description=t("cmd.playlist.list.not_author"))),
 			ephemeral=True,
 			delete_after=3,
 		)
 		return False
 
-	async def _show_page(self, interaction: discord.Interaction) -> None:
-		"""現在のページを表示する"""
+	def _update_controls(self) -> None:
+		"""ページ切り替えボタンの状態を更新する"""
 		self.prev_button.disabled = self.page == 0
 		self.next_button.disabled = self.page >= len(self.pages) - 1
 		self.page_button.label = f"{self.page + 1}/{len(self.pages)}"
+
+	def _render_container(self) -> discord.ui.Container:
+		"""現在ページの一覧パネルを組み立てる"""
+		self._update_controls()
+		panel = PanelTemplates.info(
+			title=t("cmd.playlist.list.title"),
+			description=self.pages[self.page],
+			icon="📋",
+		)
+		row = discord.ui.ActionRow(self.prev_button, self.page_button, self.next_button)
+		return panel_container(panel, controls=[row])
+
+	async def _show_page(self, interaction: discord.Interaction) -> None:
+		"""現在のページを表示する"""
+		self.clear_items()
+		self.container = self._render_container()
+		self.add_item(self.container)
 		try:
-			await interaction.response.edit_message(embed=self._embed(), view=self)
+			await interaction.response.edit_message(view=self)
 		except discord.errors.NotFound:
 			pass
-
-	def _embed(self) -> discord.Embed:
-		return EmbedsTemplates.info(title=t("cmd.playlist.list.title"), description=self.pages[self.page], icon="📋")
 
 	async def prev_button_callback(self, interaction: discord.Interaction) -> None:
 		if self.page > 0:
@@ -145,54 +164,66 @@ class PlaylistCommands(discord.Cog):
 			# URL 解決に時間がかかってもよいように先に応答を保留する (3秒制限対策)
 			await ctx.defer(ephemeral=True)
 
-			# ギルドごとの上限チェック
-			playlist_count = await storage.count_playlists(ctx.guild_id)
-			if playlist_count >= MAX_PLAYLISTS_PER_GUILD:
-				await ctx.followup.send(
-					embed=EmbedsTemplates.error(description=t("cmd.playlist.error.guild_limit")),
-					ephemeral=True,
-				)
-				return
+			# 上限・重複チェックと登録の間で競合しないようギルド単位で直列化する
+			lock = _playlist_add_locks.setdefault(ctx.guild_id, asyncio.Lock())
+			async with lock:
+				# ギルドごとの上限チェック
+				playlist_count = await storage.count_playlists(ctx.guild_id)
+				if playlist_count >= MAX_PLAYLISTS_PER_GUILD:
+					await ctx.followup.send(
+						view=panel_view(PanelTemplates.error(description=t("cmd.playlist.error.guild_limit"))),
+						ephemeral=True,
+					)
+					return
 
-			# 同じ URL の重複登録チェック
-			if await storage.find_playlist_by_url(ctx.guild_id, url) is not None:
-				await ctx.followup.send(
-					embed=EmbedsTemplates.warning(description=t("cmd.playlist.add.error.already_registered")),
-					ephemeral=True,
-				)
-				return
+				# 同じ URL の重複登録チェック
+				if await storage.find_playlist_by_url(ctx.guild_id, url) is not None:
+					await ctx.followup.send(
+						view=panel_view(PanelTemplates.warning(description=t("cmd.playlist.add.error.already_registered"))),
+						ephemeral=True,
+					)
+					return
 
-			# URL を解決してプレイリストか検証する (曲リストは保存せず曲数のみ記録する)
-			result = await self._fetch(url)
-			if not isinstance(result, SonoPlaylist):
-				await ctx.followup.send(
-					embed=EmbedsTemplates.error(description=t("cmd.play.not_a_playlist_url")),
-					ephemeral=True,
-				)
-				return
+				# URL を解決してプレイリストか検証する (曲リストは保存せず曲数のみ記録する)
+				result = await self._fetch(url)
+				if not isinstance(result, SonoPlaylist):
+					await ctx.followup.send(
+						view=panel_view(PanelTemplates.error(description=t("cmd.play.not_a_playlist_url"))),
+						ephemeral=True,
+					)
+					return
 
-			track_count = len(result.tracks)
-			preset_name = (name or "").strip() or result.name
-			doc = {
-				"_id": str(uuid.uuid7()),
-				"guild_id": ctx.guild_id,
-				"name": preset_name,
-				"description": (description or "").strip(),
-				"url": url,
-				"track_count": track_count,
-				"author_id": ctx.author.id,
-				"created_at": datetime.datetime.now(tz=datetime.UTC),
-			}
-			await storage.add_playlist(doc)
+				track_count = len(result.tracks)
+				preset_name = (name or "").strip() or result.name
+				doc = {
+					"_id": str(uuid.uuid7()),
+					"guild_id": ctx.guild_id,
+					"name": preset_name,
+					"description": (description or "").strip(),
+					"url": url,
+					"track_count": track_count,
+					"author_id": ctx.author.id,
+					"created_at": datetime.datetime.now(tz=datetime.UTC),
+				}
+				await storage.add_playlist(doc)
 
 			await ctx.followup.send(
-				embed=EmbedsTemplates.success(description=t("cmd.playlist.add.registered", preset_name, track_count, url)),
+				view=panel_view(
+					PanelTemplates.success(
+						description=t(
+							"cmd.playlist.add.registered",
+							escape_markdown(preset_name),
+							track_count,
+							escape_markdown(url),
+						)
+					)
+				),
 				ephemeral=True,
 			)
 		except Exception:
 			logger.exception("プレイリスト登録エラー")
 			await ctx.followup.send(
-				embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc())),
+				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc()))),
 				ephemeral=True,
 			)
 
@@ -208,22 +239,24 @@ class PlaylistCommands(discord.Cog):
 			playlists = [pl for pl in (Playlist.from_doc(doc) for doc in docs) if pl is not None]
 			if not playlists:
 				await ctx.respond(
-					embed=EmbedsTemplates.info(description=t("cmd.playlist.list.empty")),
+					view=panel_view(
+						PanelTemplates.info(title=t("cmd.playlist.list.title"), description=t("cmd.playlist.list.empty"), icon="📋")
+					),
 					ephemeral=True,
 				)
 				return
 
-			lines = [t("cmd.playlist.list.line", pl.name, pl.track_count, pl.url) for pl in playlists]
+			lines = [t("cmd.playlist.list.line", escape_markdown(pl.name), pl.track_count, escape_markdown(pl.url)) for pl in playlists]
 			pages = paginate_lines(lines, LIST_PAGE_MAX_CHARS)
-			view = PresetListView(pages, ctx.author.id) if len(pages) > 1 else None
-			await ctx.respond(
-				embed=EmbedsTemplates.info(title=t("cmd.playlist.list.title"), description=pages[0], icon="📋"),
-				view=view,
-			)
+			if len(pages) > 1:
+				await ctx.respond(view=PresetListView(pages, ctx.author.id))
+			else:
+				panel = PanelTemplates.info(title=t("cmd.playlist.list.title"), description=pages[0], icon="📋")
+				await ctx.respond(view=panel_view(panel))
 		except Exception:
 			logger.exception("プレイリスト一覧表示エラー")
 			await ctx.respond(
-				embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc())),
+				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc()))),
 				ephemeral=True,
 			)
 
@@ -248,7 +281,7 @@ class PlaylistCommands(discord.Cog):
 				update["description"] = description
 			if not update:
 				await ctx.respond(
-					embed=EmbedsTemplates.warning(description=t("cmd.playlist.edit.nothing_specified")),
+					view=panel_view(PanelTemplates.warning(description=t("cmd.playlist.edit.nothing_specified"))),
 					ephemeral=True,
 				)
 				return
@@ -256,15 +289,15 @@ class PlaylistCommands(discord.Cog):
 			updated = await storage.update_playlist(playlist, ctx.guild_id, update)
 			if not updated:
 				await ctx.respond(
-					embed=EmbedsTemplates.error(description=t("cmd.playlist.error.not_found")),
+					view=panel_view(PanelTemplates.error(description=t("cmd.playlist.error.not_found"))),
 					ephemeral=True,
 				)
 				return
-			await ctx.respond(embed=EmbedsTemplates.success(description=t("cmd.playlist.edit.updated")))
+			await ctx.respond(view=panel_view(PanelTemplates.success(description=t("cmd.playlist.edit.updated"))))
 		except Exception:
 			logger.exception("プレイリスト編集エラー")
 			await ctx.respond(
-				embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc())),
+				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc()))),
 				ephemeral=True,
 			)
 
@@ -282,15 +315,15 @@ class PlaylistCommands(discord.Cog):
 		try:
 			if not await storage.delete_playlist(playlist, ctx.guild_id):
 				await ctx.respond(
-					embed=EmbedsTemplates.error(description=t("cmd.playlist.error.not_found")),
+					view=panel_view(PanelTemplates.error(description=t("cmd.playlist.error.not_found"))),
 					ephemeral=True,
 				)
 				return
-			await ctx.respond(embed=EmbedsTemplates.success(description=t("cmd.playlist.delete.deleted")))
+			await ctx.respond(view=panel_view(PanelTemplates.success(description=t("cmd.playlist.delete.deleted"))))
 		except Exception:
 			logger.exception("プレイリスト削除エラー")
 			await ctx.respond(
-				embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc())),
+				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc()))),
 				ephemeral=True,
 			)
 
@@ -310,7 +343,7 @@ class PlaylistCommands(discord.Cog):
 			pl = Playlist.from_doc(doc)
 			if pl is None:
 				await ctx.respond(
-					embed=EmbedsTemplates.error(description=t("cmd.playlist.error.not_found")),
+					view=panel_view(PanelTemplates.error(description=t("cmd.playlist.error.not_found"))),
 					ephemeral=True,
 				)
 				return
@@ -322,19 +355,23 @@ class PlaylistCommands(discord.Cog):
 				if member is not None:
 					author_label = member.mention
 
-			embed = EmbedsTemplates.info(title=t("cmd.playlist.detail.title"), icon="📋")
-			embed.add_field(name=t("cmd.playlist.detail.name"), value=pl.name, inline=False)
-			embed.add_field(name=t("cmd.playlist.detail.description"), value=pl.description or "-", inline=False)
-			embed.add_field(name=t("cmd.playlist.detail.url"), value=pl.url, inline=False)
-			embed.add_field(name=t("cmd.playlist.detail.author"), value=author_label, inline=True)
-			embed.add_field(name=t("cmd.playlist.detail.created_at"), value=f"<t:{int(pl.created_at.timestamp())}:f>", inline=True)
-			embed.add_field(name=t("cmd.playlist.detail.track_count"), value=str(pl.track_count), inline=True)
-
-			await ctx.respond(embed=embed)
+			description = "\n\n".join(
+				[
+					f"**{t('cmd.playlist.detail.name')}**\n{escape_markdown(pl.name)}",
+					f"**{t('cmd.playlist.detail.description')}**\n{escape_markdown(pl.description) if pl.description else '-'}",
+					f"**{t('cmd.playlist.detail.url')}**\n{escape_markdown(pl.url)}",
+					f"**{t('cmd.playlist.detail.author')}**: {author_label}",
+					f"**{t('cmd.playlist.detail.created_at')}**: <t:{int(pl.created_at.timestamp())}:f>",
+					f"**{t('cmd.playlist.detail.track_count')}**: {pl.track_count}",
+				]
+			)
+			await ctx.respond(
+				view=panel_view(PanelTemplates.info(title=t("cmd.playlist.detail.title"), description=description, icon="📋"))
+			)
 		except Exception:
 			logger.exception("プレイリスト詳細表示エラー")
 			await ctx.respond(
-				embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc())),
+				view=panel_view(PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc()))),
 				ephemeral=True,
 			)
 

@@ -3,7 +3,7 @@ services:
     build: ./
     restart: unless-stopped
     volumes:
-      - '.:/code/logs'
+      - './logs:/code/logs'
     environment:
       # Discord Bot Token [Required]
       TOKEN: ${TOKEN:?error}
@@ -22,8 +22,10 @@ services:
       # Lavalink v4 (LavaSrc Plugin Installation Recommended) [Required]
       LAVALINK_HOST: ${LAVALINK_HOST:-lavalink}
       LAVALINK_PORT: ${LAVALINK_PORT:-2333}
-      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:-youshallnotpass}
+      LAVALINK_PASSWORD: ${LAVALINK_SERVER_PASSWORD:?error}
       LAVALINK_SECURE: ${LAVALINK_SECURE:-false}
+      # 同一ホスト内 (docker ネットワーク) での平文接続を許可する。別サーバー構成では設定しないこと
+      LAVALINK_ALLOW_INSECURE: ${LAVALINK_ALLOW_INSECURE:-true}
       LAVALINK_LABEL: ${LAVALINK_LABEL:-lavalink}
 
       # SFX URL or File Path (Full Path) [Option]
@@ -32,9 +34,10 @@ services:
       SFX_QUIZ_Q: ${SFX_QUIZ_Q}
       SFX_QUIZ_A: ${SFX_QUIZ_A}
 
-      # Backend API (YTMostReplayedAPI) URL and Secret [Option]
+      # Backend API URL and Secret [Option]
       BACKEND_API_URL: ${BACKEND_API_URL}
       BACKEND_API_SECRET: ${BACKEND_API_SECRET}
+      BACKEND_ALLOW_INSECURE: ${BACKEND_ALLOW_INSECURE:-}
 
       # Loudness Normalization [Option]
       NORMALIZE_ENABLED: ${NORMALIZE_ENABLED:-true}
@@ -42,7 +45,6 @@ services:
       NORMALIZE_MAX_BOOST_DB: ${NORMALIZE_MAX_BOOST_DB:-14}
       NORMALIZE_MAX_CUT_DB: ${NORMALIZE_MAX_CUT_DB:-10}
       NORMALIZE_LIMITER_MAX_AMPLITUDE: ${NORMALIZE_LIMITER_MAX_AMPLITUDE:-0.95}
-      NORMALIZE_TIMEOUT_S: ${NORMALIZE_TIMEOUT_S:-2.0}
 
       # Discord Server ID and Text Channel ID for debugging [Option]
       DEBUG_LOG_GUILD_ID: ${DEBUG_LOG_GUILD_ID}
@@ -61,12 +63,12 @@ services:
       dockerfile: Dockerfile.lavalink
     restart: unless-stopped
     environment:
-      _JAVA_OPTIONS: -Xmx1G
+      _JAVA_OPTIONS: -Xmx2G -XX:ActiveProcessorCount=2
 
       # Server Settings - Conf
       SERVER_ADDRESS: ${SERVER_ADDRESS:-0.0.0.0}
       SERVER_PORT: ${SERVER_PORT:-2333}
-      LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:-youshallnotpass}
+      LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:?error}
 
       # LAVALINK_SERVER_NON_ALLOCATING_FRAME_BUFFER: false
       # LAVALINK_SERVER_BUFFER_DURATION_MS: 400
@@ -138,8 +140,6 @@ services:
       - './sfx:/opt/Lavalink/sfx:ro'
     expose:
       - ${SERVER_PORT:-2333}
-    ports:
-      - '${SERVER_PORT:-2333}:${SERVER_PORT:-2333}'
 
 volumes:
   lavalink-plugins:

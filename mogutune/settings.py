@@ -19,8 +19,6 @@ class GuildSettings:
 	"""解答候補にアーティスト名を含めるか"""
 	progression_mode: str = "vote"
 	"""進行方式 ("host" | "vote")"""
-	ready_threshold: str = "majority"
-	"""クイズ開始の準備完了条件 ("all" | "majority")"""
 
 	@classmethod
 	def from_doc(cls, doc: dict | None) -> GuildSettings:
@@ -43,7 +41,6 @@ class GuildSettings:
 # 選択式 (str) 設定項目の許可値 (キー: フィールド名)
 _FIELD_VALUE_CHOICES: dict[str, tuple[str, ...]] = {
 	"progression_mode": ("host", "vote"),
-	"ready_threshold": ("all", "majority"),
 }
 
 
@@ -60,8 +57,8 @@ class GuildSettingsManager:
 		logger.debug("ギルド設定を取得: %d", guild_id)
 		doc = await storage.get_guild_settings(guild_id)
 		settings = GuildSettings.from_doc(doc)
-		self.settings[guild_id] = settings
-		return settings
+		# await 中に set() が完了していた場合はそちらを優先し、古い読み取りでキャッシュを上書きしない
+		return self.settings.setdefault(guild_id, settings)
 
 	async def set(self, guild_id: int, **kwargs: object) -> GuildSettings:
 		"""ギルド設定を更新する (未知のキーは ValueError)"""
@@ -90,12 +87,8 @@ if __name__ == "__main__":
 	# 選択式設定項目のデフォルト
 	_default = GuildSettings()
 	assert _default.progression_mode == "vote"  # noqa: S101
-	assert _default.ready_threshold == "majority"  # noqa: S101
 	# 選択式設定項目の値検証 (不正値はデフォルトへ)
 	assert GuildSettings.from_doc({"progression_mode": "host"}).progression_mode == "host"  # noqa: S101
 	assert GuildSettings.from_doc({"progression_mode": "bogus"}).progression_mode == "vote"  # noqa: S101
 	assert GuildSettings.from_doc({"progression_mode": 1}).progression_mode == "vote"  # noqa: S101
-	assert GuildSettings.from_doc({"ready_threshold": "all"}).ready_threshold == "all"  # noqa: S101
-	assert GuildSettings.from_doc({"ready_threshold": "bogus"}).ready_threshold == "majority"  # noqa: S101
-	assert GuildSettings.from_doc({"ready_threshold": None}).ready_threshold == "majority"  # noqa: S101
 	print("settings self-check passed")  # noqa: T201

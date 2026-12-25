@@ -5,7 +5,7 @@ services:
     build: ./
     restart: unless-stopped
     volumes:
-      - '.:/code/logs'
+      - './logs:/code/logs'
     environment:
       # Discord Bot Token [Required]
       TOKEN: ${TOKEN:?error}
@@ -24,8 +24,10 @@ services:
       # Lavalink v4 (Separate Server) [Required]
       LAVALINK_HOST: ${LAVALINK_HOST:?error}
       LAVALINK_PORT: ${LAVALINK_PORT:-2333}
-      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:-youshallnotpass}
+      LAVALINK_PASSWORD: ${LAVALINK_PASSWORD:?error}
       LAVALINK_SECURE: ${LAVALINK_SECURE:-false}
+      # 別サーバー構成では平文を許可しない。信頼できる暗号化経路でのみ .env で true にする
+      LAVALINK_ALLOW_INSECURE: ${LAVALINK_ALLOW_INSECURE:-}
       LAVALINK_LABEL: ${LAVALINK_LABEL:-lavalink}
 
       # SFX URL or File Path (Full Path) [Option]
@@ -34,9 +36,10 @@ services:
       SFX_QUIZ_Q: ${SFX_QUIZ_Q}
       SFX_QUIZ_A: ${SFX_QUIZ_A}
 
-      # Backend API (YTMostReplayedAPI) URL and Secret [Option]
+      # Backend API URL and Secret [Option]
       BACKEND_API_URL: ${BACKEND_API_URL}
       BACKEND_API_SECRET: ${BACKEND_API_SECRET}
+      BACKEND_ALLOW_INSECURE: ${BACKEND_ALLOW_INSECURE:-}
 
       # Loudness Normalization [Option]
       NORMALIZE_ENABLED: ${NORMALIZE_ENABLED:-true}
@@ -44,7 +47,6 @@ services:
       NORMALIZE_MAX_BOOST_DB: ${NORMALIZE_MAX_BOOST_DB:-14}
       NORMALIZE_MAX_CUT_DB: ${NORMALIZE_MAX_CUT_DB:-10}
       NORMALIZE_LIMITER_MAX_AMPLITUDE: ${NORMALIZE_LIMITER_MAX_AMPLITUDE:-0.95}
-      NORMALIZE_TIMEOUT_S: ${NORMALIZE_TIMEOUT_S:-2.0}
 
       # Discord Server ID and Text Channel ID for debugging [Option]
       DEBUG_LOG_GUILD_ID: ${DEBUG_LOG_GUILD_ID}

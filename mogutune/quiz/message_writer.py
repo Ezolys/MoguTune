@@ -3,10 +3,10 @@
 import asyncio
 import contextlib
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import discord
-from discord.utils import MISSING
 
 from mogutune.debug_logger import DebugLogger
 
@@ -25,33 +25,146 @@ MAX_APPLY_ATTEMPTS = 3
 """1つの状態を適用する最大試行回数"""
 
 
-def _component_signature(components: list[dict[str, object]]) -> list[tuple[str | None, bool]]:
-	"""コンポーネント (入れ子含む) の custom_id と disabled の並びを返す"""
-	signature: list[tuple[str | None, bool]] = []
+def _sanitize_value(value: object) -> object:
+	"""比較に不要な API 採番の id を除いて正規化する"""
+	if isinstance(value, dict):
+		return {key: _sanitize_value(item) for key, item in value.items() if key != "id"}
+	if isinstance(value, list):
+		return [_sanitize_value(item) for item in value]
+	return value
+
+
+def _emoji_signature(emoji: object) -> tuple[object, object] | None:
+	"""絵文字の表示内容 (名前・ID) を返す"""
+	if isinstance(emoji, dict):
+		return (emoji.get("name"), emoji.get("id"))
+	return None
+
+
+def _component_signature(components: list[dict[str, object]]) -> list[object]:
+	"""コンポーネントツリーの表示内容と操作状態の並びを返す"""
+	signature: list[object] = []
 	for component in components:
-		children = component.get("components")
-		if isinstance(children, list) and children:
-			signature.extend(_component_signature(children))
-			continue
-		custom_id = component.get("custom_id")
-		signature.append((custom_id if isinstance(custom_id, str) else None, bool(component.get("disabled", False))))
+		component_type = component.get("type")
+		if component_type == int(discord.ComponentType.container):
+			children = component.get("components")
+			signature.append(
+				(
+					component_type,
+					component.get("accent_color") or None,
+					bool(component.get("spoiler", False)),
+					_component_signature(children if isinstance(children, list) else []),
+				)
+			)
+		elif component_type == int(discord.ComponentType.text_display):
+			signature.append((component_type, component.get("content") or ""))
+		elif component_type == int(discord.ComponentType.section):
+			children = component.get("components")
+			accessory = component.get("accessory")
+			signature.append(
+				(
+					component_type,
+					_component_signature(children if isinstance(children, list) else []),
+					_component_signature([accessory]) if isinstance(accessory, dict) else [],
+				)
+			)
+		elif component_type == int(discord.ComponentType.thumbnail):
+			media = component.get("media")
+			url = media.get("url") if isinstance(media, dict) else None
+			signature.append(
+				(
+					component_type,
+					url,
+					component.get("description") or "",
+					bool(component.get("spoiler", False)),
+				)
+			)
+		elif component_type == int(discord.ComponentType.separator):
+			spacing = component.get("spacing")
+			signature.append(
+				(
+					component_type,
+					bool(component.get("divider", True)),
+					spacing if isinstance(spacing, int) else 1,
+				)
+			)
+		elif component_type == int(discord.ComponentType.action_row):
+			children = component.get("components")
+			signature.append((component_type, _component_signature(children if isinstance(children, list) else [])))
+		elif component_type == int(discord.ComponentType.button):
+			style = component.get("style")
+			signature.append(
+				(
+					component_type,
+					component.get("custom_id"),
+					component.get("label") or "",
+					style if isinstance(style, int) else 0,
+					bool(component.get("disabled", False)),
+					_emoji_signature(component.get("emoji")),
+					component.get("url"),
+				)
+			)
+		elif component_type == int(discord.ComponentType.string_select):
+			options = component.get("options")
+			normalized_options = (
+				[
+					(
+						option.get("label"),
+						option.get("value"),
+						option.get("description") or "",
+						bool(option.get("default", False)),
+					)
+					for option in options
+					if isinstance(option, dict)
+				]
+				if isinstance(options, list)
+				else []
+			)
+			min_values = component.get("min_values")
+			max_values = component.get("max_values")
+			signature.append(
+				(
+					component_type,
+					component.get("custom_id"),
+					component.get("placeholder") or "",
+					min_values if isinstance(min_values, int) else 1,
+					max_values if isinstance(max_values, int) else 1,
+					bool(component.get("disabled", False)),
+					normalized_options,
+				)
+			)
+		elif component_type == int(discord.ComponentType.media_gallery):
+			items = component.get("items")
+			normalized_items: list[tuple[object, object, bool]] = []
+			if isinstance(items, list):
+				for item in items:
+					if isinstance(item, dict):
+						media = item.get("media")
+						normalized_items.append(
+							(
+								media.get("url") if isinstance(media, dict) else None,
+								item.get("description") or "",
+								bool(item.get("spoiler", False)),
+							)
+						)
+			signature.append((component_type, normalized_items))
+		else:
+			sanitized = {key: _sanitize_value(value) for key, value in component.items() if key != "id"}
+			signature.append((component_type, sanitized))
 	return signature
 
 
-def _embed_signature(embed: discord.Embed | None) -> tuple[str, str, str | None]:
-	"""埋め込みの表示内容 (タイトル・説明・画像URL) を返す"""
-	if embed is None:
-		return ("", "", None)
-	image_url = embed.image.url if embed.image is not None else None
-	return (embed.title or "", embed.description or "", image_url)
+def _view_signature(view: discord.ui.DesignerView) -> list[object]:
+	"""表示したい V2 ビューのシグネチャを返す"""
+	return _component_signature(view.to_components())
 
 
 @dataclass
 class _MessageState:
 	"""メッセージに表示したい状態"""
 
-	embed: discord.Embed
-	view: discord.ui.View | None
+	view: discord.ui.DesignerView
+	render: Callable[[], None] | None = None
 
 
 class QuizMessageWriter:
@@ -74,11 +187,11 @@ class QuizMessageWriter:
 		self._task = asyncio.create_task(self._run(), name=f"quiz-message-writer-{message.id}")
 		self._task.add_done_callback(self._on_task_done)
 
-	def set_state(self, embed: discord.Embed, view: discord.ui.View | None = MISSING) -> None:
-		"""表示したい状態を設定する (実際の編集はワーカーが直列に行う)"""
+	def set_state(self, view: discord.ui.DesignerView, *, render: Callable[[], None] | None = None) -> None:
+		"""表示したい状態を設定する (描画と実際の編集はワーカーが直列に行う)"""
 		if self._closed:
 			return
-		self._desired = _MessageState(embed=embed, view=view)
+		self._desired = _MessageState(view=view, render=render)
 		self._dirty.set()
 
 	def close(self) -> None:
@@ -108,33 +221,42 @@ class QuizMessageWriter:
 			if state is not None:
 				await self._apply(state)
 
+	def _is_stale(self, state: _MessageState) -> bool:
+		"""この状態がクローズまたはより新しい状態の設定で古くなっているかどうか"""
+		return self._closed or self._desired is not state
+
 	async def _apply(self, state: _MessageState) -> None:
 		"""状態を適用し、反映されるまで再適用する"""
 		for attempt in range(1, MAX_APPLY_ATTEMPTS + 1):
-			fields: dict[str, object] = {"embed": state.embed}
-			if state.view is not MISSING:
-				fields["view"] = state.view
-
+			# より新しい状態が設定されている場合は、古い状態の描画・編集・再試行を行わない
+			if self._is_stale(state):
+				return
 			try:
-				await self._message.edit(**fields)
+				if state.render is not None:
+					state.render()
+				await self._message.edit(view=state.view)
 			except discord.errors.NotFound:
 				self._closed = True
 				return
 			except Exception as e:
 				logger.warning("%s: メッセージ編集に失敗 (%d/%d): %s", self._label, attempt, MAX_APPLY_ATTEMPTS, e)
+				if self._is_stale(state):
+					return
 				await asyncio.sleep(REAPPLY_DELAY_SECONDS)
 				continue
 
 			# より新しい状態が設定されている場合は、この状態の反映確認は行わない
-			if self._desired is not state:
+			if self._is_stale(state):
 				return
 			await asyncio.sleep(VERIFY_DELAY_SECONDS)
-			if self._desired is not state or self._closed:
+			if self._is_stale(state):
 				return
-			if await self._is_reflected(state):
-				return
-			logger.warning("%s: 編集が反映されませんでした (試行 %d/%d)", self._label, attempt, MAX_APPLY_ATTEMPTS)
-			await asyncio.sleep(REAPPLY_DELAY_SECONDS)
+			if not await self._is_reflected(state):
+				if not self._is_stale(state):
+					logger.warning("%s: 編集が反映されませんでした (試行 %d/%d)", self._label, attempt, MAX_APPLY_ATTEMPTS)
+					await asyncio.sleep(REAPPLY_DELAY_SECONDS)
+				continue
+			return
 		await self._report_not_reflected(state)
 
 	async def _is_reflected(self, state: _MessageState) -> bool:
@@ -148,14 +270,9 @@ class QuizMessageWriter:
 			logger.debug("%s: 編集の反映確認に失敗しました", self._label, exc_info=True)
 			return True
 
-		if state.view is not MISSING:
-			expected = [] if state.view is None else _component_signature(state.view.to_components())
-			actual = _component_signature([component.to_dict() for component in fetched.components])
-			if expected != actual:
-				return False
-
-		fetched_embed = fetched.embeds[0] if fetched.embeds else None
-		return _embed_signature(state.embed) == _embed_signature(fetched_embed)
+		expected = _view_signature(state.view)
+		actual = _component_signature([component.to_dict() for component in fetched.components])
+		return expected == actual
 
 	async def _report_not_reflected(self, state: _MessageState) -> None:
 		"""再適用しても反映されなかった場合に内部エラーとして記録する (ライターにつき1回)"""
@@ -170,3 +287,80 @@ class QuizMessageWriter:
 				source="message_writer",
 				guild_id=self._guild_id,
 			)
+
+
+async def _self_check() -> None:
+	"""描画が編集直前まで遅延され、新しい状態で古い編集が打ち切られることを確認する"""
+	from types import SimpleNamespace  # noqa: PLC0415
+
+	class _FakeChannel:
+		def __init__(self, message: "_FakeMessage") -> None:
+			self.message = message
+
+		async def fetch_message(self, _message_id: int) -> SimpleNamespace:
+			return SimpleNamespace(components=[SimpleNamespace(to_dict=lambda item=item: item) for item in self.message.payload])
+
+	class _FakeMessage:
+		id = 1
+
+		def __init__(self) -> None:
+			self.payload: list[dict[str, object]] = []
+			self.channel = _FakeChannel(self)
+			self.edit_started = asyncio.Event()
+			self.edit_release: asyncio.Event | None = None
+
+		async def edit(self, *, view: discord.ui.DesignerView) -> None:
+			self.payload = view.to_components()
+			self.edit_started.set()
+			release = self.edit_release
+			if release is not None:
+				await release.wait()
+
+	class _View(discord.ui.DesignerView):
+		def __init__(self) -> None:
+			super().__init__(discord.ui.Container(discord.ui.TextDisplay("initial")), timeout=None)
+
+		def render_text(self, text: str) -> None:
+			self.clear_items()
+			self.add_item(discord.ui.Container(discord.ui.TextDisplay(text)))
+
+	message = _FakeMessage()
+	view = _View()
+	writer = QuizMessageWriter(message, guild_id=1, label="self-check")
+	render_count = 0
+
+	def _render_a() -> None:
+		nonlocal render_count
+		render_count += 1
+		view.render_text("a")
+
+	writer.set_state(view, render=_render_a)
+	assert render_count == 0  # noqa: S101
+	message.edit_release = asyncio.Event()
+	await asyncio.wait_for(message.edit_started.wait(), timeout=2)
+	assert render_count == 1  # noqa: S101
+	assert view.to_components()[0]["components"][0]["content"] == "a"  # noqa: S101
+
+	first_release = message.edit_release
+	second_started = asyncio.Event()
+	message.edit_started = second_started
+	message.edit_release = None
+
+	def _render_b() -> None:
+		view.render_text("b")
+
+	writer.set_state(view, render=_render_b)
+	# 古い編集の完了待ち中に新しい状態が来ても、ビューはまだ書き換えない
+	assert view.to_components()[0]["components"][0]["content"] == "a"  # noqa: S101
+	first_release.set()
+	await asyncio.wait_for(second_started.wait(), timeout=2)
+	assert view.to_components()[0]["components"][0]["content"] == "b"  # noqa: S101
+
+	writer.close()
+	with contextlib.suppress(asyncio.CancelledError):
+		await writer._task  # noqa: SLF001
+
+
+if __name__ == "__main__":
+	asyncio.run(_self_check())
+	print("message_writer self-check passed")  # noqa: T201

@@ -7,10 +7,12 @@ import discord
 from discord.ext import commands
 from pycord.localizer import Locale, t
 
+from mogutune.components import PanelTemplates, panel_view
 from mogutune.debug_logger import DebugLogger
-from mogutune.embeds import EmbedsTemplates
 from mogutune.localizations import Localization
 from mogutune.quiz import prepare_play, quiz_session_manager
+from mogutune.quiz.prepare import PLAYBACK_MODES
+from mogutune.quiz.start_modal import QuizStartModal
 from mogutune.storage import storage
 from mogutune.url_query_labels import get_url_autocomplete_choice
 
@@ -95,14 +97,7 @@ class QuizCommands(discord.Cog):
 		# メッセージからURLを抽出
 		url_pattern = r"https?://[\w/:%#\$&\?\(\)~\.=\+\-]+"
 		match = re.search(url_pattern, message.content)
-		if not match:
-			await ctx.respond(
-				embed=EmbedsTemplates.error(description=t("ctxcmd.play.no_valid_url")),
-				ephemeral=True,
-			)
-			return
-
-		await self.play(ctx, match.group(0), 10)
+		await ctx.response.send_modal(QuizStartModal(default_url=match.group(0) if match else ""))
 
 	@commands.slash_command()
 	@discord.guild_only()
@@ -111,33 +106,43 @@ class QuizCommands(discord.Cog):
 	async def play(
 		self,
 		ctx: discord.ApplicationContext,
-		query: discord.Option(str, required=True, autocomplete=get_presets),  # pyright: ignore[reportInvalidTypeForm]
+		query: discord.Option(str, required=False, autocomplete=get_presets),  # pyright: ignore[reportInvalidTypeForm]
 		# preset: discord.Option(
 		# 	str,
 		# 	required=False,
 		# 	autocomplete=get_presets,
 		# ),  # pyright: ignore[reportInvalidTypeForm]
 		q_count: discord.Option(int, min_value=1, max_value=50, required=False, default=10),  # pyright: ignore[reportInvalidTypeForm]
+		playback_mode: discord.Option(str, choices=list(PLAYBACK_MODES), required=False, default="intro"),  # pyright: ignore[reportInvalidTypeForm]
 	) -> None:
 		if ctx.guild is None:
 			logger.error("Guild is None")
 			await ctx.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=await DebugLogger.report_internal_error("QuizCommands.play - ctx.guild is None")
+				view=panel_view(
+					PanelTemplates.internal_error(
+						error_code=await DebugLogger.report_internal_error("QuizCommands.play - ctx.guild is None")
+					)
 				)
 			)
 			return
 		if ctx.channel is None:
 			logger.error("Channel is None")
 			await ctx.respond(
-				embed=EmbedsTemplates.internal_error(
-					error_code=await DebugLogger.report_internal_error("QuizCommands.play - ctx.channel is None")
+				view=panel_view(
+					PanelTemplates.internal_error(
+						error_code=await DebugLogger.report_internal_error("QuizCommands.play - ctx.channel is None")
+					)
 				)
 			)
 			return
 
+		# URLが指定されていない場合はモーダルを表示
+		if not query:
+			await ctx.response.send_modal(QuizStartModal(default_q_count=q_count, default_playback_mode=playback_mode))
+			return
+
 		# クイズを開始
-		await prepare_play(ctx.interaction, ctx.user, ctx.guild, query, q_count)
+		await prepare_play(ctx.interaction, ctx.user, ctx.guild, query, q_count, playback_mode=playback_mode)
 
 	@commands.slash_command()
 	@discord.guild_only()
@@ -151,11 +156,14 @@ class QuizCommands(discord.Cog):
 
 		session = quiz_session_manager.get_session(ctx.guild.id)
 		if session:
-			# 実行者がクイズの主催者かチェック
-			if session.owner is not None and session.owner.id != ctx.user.id:
+			# 実行者がクイズの主催者かチェック (owner 未設定の準備中でも fail-closed にする)
+			owner_id = session.owner.id if session.owner is not None else session.roster.owner_id
+			if owner_id != ctx.user.id:
 				await ctx.respond(
-					embed=EmbedsTemplates.error(
-						description=t("cmd.end.do_not_have_permission"),
+					view=panel_view(
+						PanelTemplates.error(
+							description=t("cmd.end.do_not_have_permission"),
+						)
 					),
 					ephemeral=True,
 				)
@@ -163,25 +171,45 @@ class QuizCommands(discord.Cog):
 			# クイズを強制終了する
 			await session.end()
 			await ctx.respond(
-				embed=EmbedsTemplates.success(description=t("cmd.end.ended", ctx.guild.get_channel(session.channel_id).mention)),
+				view=panel_view(PanelTemplates.success(description=t("cmd.end.ended", ctx.guild.get_channel(session.channel_id).mention))),
 				ephemeral=True,
 			)
 		else:
 			# セッションはないがVCに残留接続がある場合は救済切断する (準備失敗時の居座り対策)
 			voice_client = ctx.guild.voice_client
 			if voice_client is not None:
+				pending_owner = quiz_session_manager.get_pending_owner(ctx.guild.id)
+				guild_permissions = getattr(ctx.user, "guild_permissions", None)
+				if pending_owner != ctx.user.id and not (guild_permissions is not None and guild_permissions.manage_guild):
+					await ctx.respond(
+						view=panel_view(
+							PanelTemplates.error(
+								description=t("cmd.end.do_not_have_permission"),
+							)
+						),
+						ephemeral=True,
+					)
+					return
 				try:
 					await voice_client.disconnect()
 				except Exception:
 					logger.exception("残留VC接続の切断に失敗")
 					await ctx.respond(
-						embed=EmbedsTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc())),
+						view=panel_view(
+							PanelTemplates.internal_error(error_code=await DebugLogger.report_internal_error(traceback.format_exc()))
+						),
 						ephemeral=True,
 					)
 					return
-				await ctx.respond(embed=EmbedsTemplates.success(description=t("cmd.end.stale_disconnected")), ephemeral=True)
+				await ctx.respond(
+					view=panel_view(PanelTemplates.success(description=t("cmd.end.stale_disconnected"))),
+					ephemeral=True,
+				)
 			else:
-				await ctx.respond(embed=EmbedsTemplates.error(description=t("cmd.end.quiz_not_started")), ephemeral=True)
+				await ctx.respond(
+					view=panel_view(PanelTemplates.error(description=t("cmd.end.quiz_not_started"))),
+					ephemeral=True,
+				)
 
 
 def setup(bot: discord.Bot) -> None:
