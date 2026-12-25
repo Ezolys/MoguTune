@@ -49,7 +49,7 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud などのプレ�
 招待するだけで使用可能なインスタンスを公開しています。
 > ⚠️ 公開インスタンスは予告なく稼働を停止する場合があります
 
-[![Invite Discord Bot](https://img.shields.io/badge/公開インスタンス-招待-%235865F2.svg?style=for-the-badge&logo=discord&logoColor=white)](https://mogutune.milkeyyy.com/invite)
+[![Invite Discord Bot](https://img.shields.io/badge/-ボットを招待する-%235865F2.svg?style=for-the-badge&logo=discord&logoColor=white)](https://mogutune.milkeyyy.com/invite)
 
 ### セルフホスト
 セルフホストについては[こちら](#-セルフホスト)をご覧ください。
