@@ -6,9 +6,12 @@
 
 <div align="center">
   <a href="./LICENSE"><img alt="GitHub License" src="https://img.shields.io/github/license/Ezolys/MoguTune?style=for-the-badge"></a>
-  <a href="https://www.python.org/"><img alt="Python" src="https://img.shields.io/github/languages/top/Ezolys/MoguTune?style=for-the-badge&labelColor=306998&logo=python&logoColor=ffdd54"></a>
+  <a href="https://github.com/Ezolys/MoguTune/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/Ezolys/MoguTune?display_name=release&style=for-the-badge">
+  <a href="https://www.python.org/"><img alt="Python" src="https://img.shields.io/github/languages/top/Ezolys/MoguTune?style=for-the-badge&color=gray&labelColor=306998&logo=python&logoColor=ffdd54"></a>
+
+  <a href="https://github.com/sponsors/Milkeyyy"><img alt="GitHub Sponsors" src="https://img.shields.io/github/sponsors/Milkeyyy?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=ff1493&color=white"></a>
 </div>
-<br>
+
 <table align="center">
   <thead>
     <tr>
@@ -61,7 +64,7 @@ VCに接続し、コマンドで YouTube / Spotify / SoundCloud などのプレ�
 
 ボットに関する質問などは、以下の Discord サーバーまでお願いします。
 
-[![Support Discord Server](https://img.shields.io/badge/サーバーに参加する-%235865F2.svg?style=for-the-badge&color=ff1493&labelColor=gray&logo=discord&logoColor=white)](https://discord.gg/bMf9dDjndC)
+[![Support Discord Server](https://img.shields.io/badge/サーバーに参加する-%235865F2.svg?style=for-the-badge&color=9f5aef&labelColor=gray&logo=discord&logoColor=white)](https://discord.gg/bMf9dDjndC)
 
 
 ### 機能要望・不具合報告
