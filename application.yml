@@ -147,6 +147,8 @@ logging:
   level:
     root: INFO
     lavalink: INFO
+    com.github.topi314.lavasrc: DEBUG
+    dev.lavalink.youtube: DEBUG
 
   request:
     enabled: false
